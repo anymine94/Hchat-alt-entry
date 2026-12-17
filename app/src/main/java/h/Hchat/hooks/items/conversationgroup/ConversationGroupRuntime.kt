@@ -127,6 +127,7 @@ object ConversationGroupRuntime {
     private val activeForwardActivities = Collections.synchronizedSet(
         Collections.newSetFromMap(WeakHashMap<android.app.Activity, Boolean>())
     )
+    @Volatile private var forwardLifecycleRegistered = false
     private val shareRecentErrorLogAt = AtomicLong(0L)
     private val automaticAvatarSources = ConcurrentHashMap<String, String>()
     @Volatile private var effectiveConversationSnapshot: EffectiveConversationSnapshot? = null
@@ -238,34 +239,66 @@ object ConversationGroupRuntime {
                 }
             }
         )
-        listOf(
-            "com.tencent.mm.ui.mvvm.MvvmContactListUI",
-            "com.tencent.mm.ui.transmit.SelectConversationUI"
-        ).forEach { forwardUiClassName ->
-            val forwardUiClass = KavaReflector.loadClass(forwardUiClassName, context.hostClassLoader())
-            if (forwardUiClass != null) {
-                runCatching {
-                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onCreate", object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::add)
-                        }
-                    }).forEach(HookRegistry.get()::add)
-                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onResume", object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::add)
-                        }
-                    }).forEach(HookRegistry.get()::add)
-                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onPause", object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::remove)
-                        }
-                    }).forEach(HookRegistry.get()::add)
-                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onDestroy", object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::remove)
-                        }
-                    }).forEach(HookRegistry.get()::add)
+        val hostApp = context.hostContext().applicationContext as? android.app.Application
+        if (hostApp != null && !forwardLifecycleRegistered) {
+            forwardLifecycleRegistered = true
+            val forwardTargets = setOf(
+                "com.tencent.mm.ui.mvvm.MvvmContactListUI",
+                "com.tencent.mm.ui.transmit.SelectConversationUI"
+            )
+            hostApp.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                    if (activity.javaClass.name in forwardTargets) activeForwardActivities.add(activity)
                 }
+                override fun onActivityStarted(activity: android.app.Activity) = Unit
+                override fun onActivityResumed(activity: android.app.Activity) {
+                    if (activity.javaClass.name in forwardTargets) activeForwardActivities.add(activity)
+                }
+                override fun onActivityPaused(activity: android.app.Activity) {
+                    if (activity.javaClass.name in forwardTargets) activeForwardActivities.remove(activity)
+                }
+                override fun onActivityStopped(activity: android.app.Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+                override fun onActivityDestroyed(activity: android.app.Activity) {
+                    activeForwardActivities.remove(activity)
+                }
+            })
+        }
+
+        val wcdbClass = KavaReflector.loadClass("com.tencent.wcdb.database.SQLiteDatabase", context.hostClassLoader())
+        if (wcdbClass != null) {
+            val forwardSqlHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (activeForwardActivities.isEmpty() || isExpandingShareRecentQuery()) return
+                    if (!ConversationGroupStore.isEnabled(context.hostContext())) return
+                    val args = param.args ?: return
+                    val sqlIndex = args.indexOfFirst { it is String && it.contains("rconversation", ignoreCase = true) }
+                    if (sqlIndex < 0) return
+                    val sql = args[sqlIndex] as String
+                    if (!sql.contains("parentRef", ignoreCase = true) || sql.contains(VIRTUAL_PREFIX)) return
+
+                    val nullOrEmptyRegex = Regex("""(?i)\(\s*(?:rconversation\.)?parentRef\s+is\s+null\s+or\s+(?:rconversation\.)?parentRef\s*=\s*''\s*\)""")
+                    var rewritten = sql.replace(
+                        nullOrEmptyRegex,
+                        "((parentRef is null or parentRef = '' or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
+                    )
+                    if (rewritten == sql) {
+                        val isNullRegex = Regex("""(?i)(?:rconversation\.)?parentRef\s+is\s+null""")
+                        rewritten = sql.replace(
+                            isNullRegex,
+                            "((parentRef is null or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
+                        )
+                    }
+                    if (rewritten != sql) {
+                        args[sqlIndex] = rewritten
+                    }
+                }
+            }
+            runCatching {
+                de.robv.android.xposed.XposedBridge.hookAllMethods(wcdbClass, "rawQueryWithFactory", forwardSqlHook)
+                    .forEach(HookRegistry.get()::add)
+                de.robv.android.xposed.XposedBridge.hookAllMethods(wcdbClass, "rawQuery", forwardSqlHook)
+                    .forEach(HookRegistry.get()::add)
             }
         }
         val clickInstalled = hook(click, groupClickHook())

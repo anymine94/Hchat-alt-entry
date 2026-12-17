@@ -27,6 +27,7 @@ class AntiRecallFeature : BaseFeature() {
     private val publishedRecallEvents = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val messageCache = ConcurrentHashMap<String, WeChatMessage>()
     private val selfRecallMsgIds = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val selfRecallNoticeInsertedMsgIds = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
     private val rawMessageRows = ConcurrentHashMap<Long, Map<String, Any>>()
     private var methodCachePrefs: android.content.SharedPreferences? = null
     @Volatile private var revokeEntryInstalled = false
@@ -82,7 +83,7 @@ class AntiRecallFeature : BaseFeature() {
                             if (!isAntiRecallEnabled(context)) return
                             val handledKey = recallHandledKey(talker, svrId, recalledInfo)
                             if (!isHandled(handledKey)) {
-                                if (!handleRecall(context, talker, svrId, recalledInfo, recallTime)) return
+                                if (!handleRecall(context, talker, svrId, recalledInfo, recallTime, replaceMsg)) return
                                 markHandled(handledKey)
                             }
                             param.setResult(null)
@@ -152,24 +153,21 @@ class AntiRecallFeature : BaseFeature() {
         talker: String,
         svrId: Long,
         payloadInfo: WeChatRecalledMessage?,
-        recallTime: Long
+        recallTime: Long,
+        replaceMsg: String = ""
     ): Boolean {
         val recalledInfo = resolveRecalledInfo(talker, svrId, payloadInfo)
         val payloadSelfRecall = isSelfRecall(payloadInfo)
         val resolvedSelfRecall = isSelfRecall(recalledInfo)
         val selfRecall = payloadSelfRecall || resolvedSelfRecall
-        if (selfRecall && !keepSelfRecallEnabled(context)) {
+        if (selfRecall) {
+            if (keepSelfRecallEnabled(context)) {
+                markSelfRecallMessage(recalledInfo)
+            }
             return false
         }
-        if (selfRecall) markSelfRecallMessage(recalledInfo)
-        if (selfRecall) {
-            if (showNoticeEnabled(context)) {
-                insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, true)
-            }
-            return true
-        }
         if (!showNoticeEnabled(context)) return true
-        insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, selfRecall)
+        insertLocalNotice(context, talker, svrId, recalledInfo, recallTime, selfRecall, replaceMsg)
         return true
     }
 
@@ -223,7 +221,15 @@ class AntiRecallFeature : BaseFeature() {
                         val outgoing = selfRecallMsgIds.contains(msgId) || messageObjectIsSend(msg)
                         if (!outgoing) return
                         markSelfRecallMsgId(msgId)
-                        param.setResult(blockedReturnValue(method))
+                        val rawRow = rawMessageRows[msgId] ?: queryRawMessageRow("message", msgId)?.also {
+                            rememberRawMessageRow(msgId, it)
+                        }
+                        val original = WeChatApis.messageStore()?.getMessageById(msgId)
+                        val talker = (KavaReflector.readField(msg, "field_talker") as? String)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: original?.talker.orEmpty()
+                        val targetTable = WeChatApis.database()?.messageTableForTalker(talker).orEmpty().ifBlank { "message" }
+                        cloneOriginalSelfRecalledRow(targetTable, msgId, rawRow, original)
                     }
                 })
                 installed = true
@@ -425,7 +431,7 @@ class AntiRecallFeature : BaseFeature() {
             HookRegistry.get().hook(method, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (!isAntiRecallEnabled(context) || !keepSelfRecallEnabled(context)) return
-                    if (!fixSelfRecallUpdateValues(param.args)) return
+                    if (!fixSelfRecallUpdateValues(context, param.args)) return
                 }
             })
             count++
@@ -439,7 +445,7 @@ class AntiRecallFeature : BaseFeature() {
         return method.parameterTypes.any { ContentValues::class.java.isAssignableFrom(it) }
     }
 
-    private fun fixSelfRecallUpdateValues(args: Array<Any?>?): Boolean {
+    private fun fixSelfRecallUpdateValues(context: FeatureContext, args: Array<Any?>?): Boolean {
         if (args == null) return false
         val table = tableArg(args)
         if (!isMessageTable(table)) return false
@@ -458,23 +464,57 @@ class AntiRecallFeature : BaseFeature() {
         val self = selfRecallMsgIds.contains(msgId) || original?.isSend() == true
         if (self) {
             markSelfRecallMsgId(msgId)
-            restoreRawRow(values, rawRow)
-            values.put("type", original?.type?.takeIf { it > 0 && !isWechatRecallType(it) } ?: 1)
-            values.put("isSend", original?.isSend ?: 1)
-            if (original != null && original.status > 0) values.put("status", original.status)
-            if (original != null) {
-                if (original.imagePath.isNotBlank()) values.put("imgPath", original.imagePath)
-                if (original.reserved.isNotBlank()) values.put("reserved", original.reserved)
-                if (original.translatedContent.isNotBlank()) values.put("transContent", original.translatedContent)
-                if (original.msgSource.isNotBlank()) values.put("msgSource", original.msgSource)
-                if (original.flag != 0) values.put("flag", original.flag)
+            cloneOriginalSelfRecalledRow(table, msgId, rawRow, original)
+        }
+        return false
+    }
+
+    private fun cloneOriginalSelfRecalledRow(
+        table: String,
+        msgId: Long,
+        rawRow: Map<String, Any>?,
+        original: WeChatMessage?
+    ) {
+        if (!selfRecallNoticeInsertedMsgIds.add(msgId)) return
+        val cloneValues = ContentValues()
+        if (rawRow != null && rawRow.isNotEmpty()) {
+            for ((key, value) in rawRow) {
+                if (key.equals("rowid", ignoreCase = true) || key.equals("msgId", ignoreCase = true)) continue
+                putContentValue(cloneValues, key, value)
             }
-            if (content.contains("撤回") || content.contains("revokemsg", ignoreCase = true)) {
-                val originalContent = original?.content.orEmpty()
-                if (originalContent.isNotBlank()) values.put("content", originalContent)
+        } else if (original != null) {
+            if (original.talker.isNotBlank()) cloneValues.put("talker", original.talker)
+            if (original.content.isNotBlank()) cloneValues.put("content", original.content)
+            cloneValues.put("type", original.type.takeIf { it > 0 && !isWechatRecallType(it) } ?: 1)
+            cloneValues.put("isSend", original.isSend)
+            if (original.status > 0) cloneValues.put("status", original.status)
+            if (original.imagePath.isNotBlank()) cloneValues.put("imgPath", original.imagePath)
+            if (original.reserved.isNotBlank()) cloneValues.put("reserved", original.reserved)
+            if (original.translatedContent.isNotBlank()) cloneValues.put("transContent", original.translatedContent)
+            if (original.msgSource.isNotBlank()) cloneValues.put("msgSource", original.msgSource)
+            if (original.flag != 0) cloneValues.put("flag", original.flag)
+        } else {
+            return
+        }
+
+        val origCreateTime = (rawRow?.get("createTime") as? Number)?.toLong()
+            ?: original?.createTime?.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
+        cloneValues.put("msgSvrId", 0L)
+        cloneValues.put("createTime", (origCreateTime - 1L).coerceAtLeast(1L))
+        val talker = cloneValues.getAsString("talker") ?: original?.talker.orEmpty()
+
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                val insertedId = WeChatApis.localMessages()?.insertClonedMessage(cloneValues) ?: 0L
+                if (insertedId <= 0L) {
+                    val db = WeChatApis.database() ?: return@runCatching
+                    val targetTable = table.ifBlank { db.messageTableForTalker(talker) }.ifBlank { "message" }
+                    cloneValues.put("msgId", 500_000_000L + (System.nanoTime() and 0x0FFFFFFFL))
+                    db.insert(targetTable, null, cloneValues)
+                }
             }
         }
-        return self
     }
 
     private fun queryRawMessageRow(table: String, msgId: Long): Map<String, Any>? {
@@ -548,36 +588,62 @@ class AntiRecallFeature : BaseFeature() {
         svrId: Long,
         recalledInfo: WeChatRecalledMessage?,
         recallTime: Long,
-        selfRecall: Boolean
+        selfRecall: Boolean,
+        replaceMsg: String = ""
     ) {
+        if (!showNoticeEnabled(context)) return
         if (talker.isBlank() || svrId <= 0L) {
             h.Hchat.utils.HLog.e("$TAG 插入提示失败: talker/newmsgid为空 talker=$talker newmsgid=$svrId")
             return
         }
         val localMessages = WeChatApis.localMessages()
-        if (localMessages == null) {
-            h.Hchat.utils.HLog.e("$TAG 插入提示失败: LocalMessage API为空")
-            return
-        }
-        localMessages.ensureReady()
+        localMessages?.ensureReady()
         val targetCreateTime = resolveRecalledCreateTime(svrId, recalledInfo)
-        val notice = if (selfRecall) {
-            AntiRecallSettings.SELF_NOTICE_TEXT
-        } else {
+        val savedTemplate = HchatStorage.preferences(context.hostContext(), AntiRecallSettings.PREFS_NAME)
+            .getString(AntiRecallSettings.KEY_NOTICE_TEXT, null)
+            ?.trim()
+        val notice = if (!savedTemplate.isNullOrBlank()) {
             noticeText(context, talker, recalledInfo, targetCreateTime, recallTime)
-        }
-        val result = if (targetCreateTime > 0L) {
-            localMessages.insertSystemMessageAt(talker, notice, targetCreateTime + 1L)
         } else {
-            h.Hchat.utils.HLog.e(
-                "$TAG 未定位原消息时间，改用当前时间插入撤回提示 talker=$talker id=$svrId " +
-                    "origin=${recalledInfo?.originSvrId ?: 0L} new=${recalledInfo?.newMsgId ?: 0L}"
-            )
-            0L
+            replaceMsg.trim().ifBlank {
+                if (selfRecall) {
+                    AntiRecallSettings.SELF_NOTICE_TEXT
+                } else {
+                    noticeText(context, talker, recalledInfo, targetCreateTime, recallTime)
+                }
+            }
         }
-        val finalResult = if (result > 0L) result else localMessages.insertSystemMessage(talker, notice)
-        if (finalResult <= 0L) {
-            h.Hchat.utils.HLog.e("$TAG 插入提示失败: talker=$talker newmsgid=$svrId")
+        val insertTime = when {
+            targetCreateTime > 0L -> targetCreateTime + 1L
+            recallTime > 0L -> recallTime
+            else -> System.currentTimeMillis()
+        }
+
+        var result = 0L
+        if (localMessages != null && targetCreateTime > 0L) {
+            result = localMessages.insertSystemMessageAt(talker, notice, targetCreateTime + 1L)
+        }
+        if (result <= 0L && localMessages != null) {
+            result = localMessages.insertSystemMessage(talker, notice)
+        }
+        if (result <= 0L) {
+            val db = WeChatApis.database()
+            if (db != null) {
+                val table = db.messageTableForTalker(talker).ifBlank { "message" }
+                val values = ContentValues().apply {
+                    put("type", 10000)
+                    put("status", 4)
+                    put("isSend", 0)
+                    put("createTime", insertTime)
+                    put("talker", talker)
+                    put("content", notice)
+                    put("msgSvrId", 0L)
+                }
+                result = runCatching { db.insert(table, null, values) }.getOrDefault(0L)
+            }
+        }
+        if (result <= 0L) {
+            h.Hchat.utils.HLog.e("$TAG 插入提示失败: talker=$talker newmsgid=$svrId notice=$notice")
         }
     }
 

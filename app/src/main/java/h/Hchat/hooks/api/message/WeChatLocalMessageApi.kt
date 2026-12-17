@@ -71,6 +71,44 @@ class WeChatLocalMessageApi(
         return insertSystemMessage(talker, content, createTime, false)
     }
 
+    fun insertClonedMessage(values: android.content.ContentValues): Long {
+        ensureReady()
+        val finder = dexFinder
+        val insertMethod = finder?.localMessageInsertMethod ?: return 0L
+        val talker = values.getAsString("talker").orEmpty()
+        val content = values.getAsString("content").orEmpty()
+        if (talker.isBlank()) return 0L
+        val type = values.getAsInteger("type") ?: 1
+        val isSend = values.getAsInteger("isSend") ?: 1
+        val status = values.getAsInteger("status") ?: 2
+        val createTime = normalizeCreateTimeMillis(values.getAsLong("createTime") ?: System.currentTimeMillis())
+        return runCatching {
+            val msg = newMessage(finder, talker) ?: return@runCatching 0L
+            callIntSetter(msg, isSend, "U0", "k1", "j1")
+                || setIntField(msg, isSend, "field_isSend", "isSend")
+            callStringSetter(msg, talker, "i1", "A1", "H1", "C1", "u1")
+                || setStringField(msg, talker, "field_talker", "talker")
+            callIntSetter(msg, status, "h1", "z1", "E1", "y1", "t1", "r1")
+                || setIntField(msg, status, "field_status", "status")
+            callStringSetter(msg, content, "J0", "Y0", "d1", "c1")
+                || setStringField(msg, content, "field_content", "content")
+            callLongSetter(msg, createTime, "K0", "a1", "f1", "e1", "d1")
+                || setLongField(msg, createTime, "field_createTime", "createTime")
+            callIntSetter(msg, type, "setType")
+                || setIntField(msg, type, "field_type", "type")
+            setLongField(msg, 0L, "field_msgSvrId", "msgSvrId")
+            setStringField(msg, values.getAsString("imgPath").orEmpty(), "field_imgPath", "imgPath")
+            setStringField(msg, values.getAsString("reserved").orEmpty(), "field_reserved", "reserved")
+            setStringField(msg, values.getAsString("transContent").orEmpty(), "field_transContent", "transContent")
+            setStringField(msg, values.getAsString("msgSource").orEmpty(), "field_msgSource", "msgSource")
+            values.getAsInteger("flag")?.let { setIntField(msg, it, "field_flag", "flag") }
+            val result = KavaReflector.invoke(insertMethod, null, msg)
+            (result as? Number)?.toLong() ?: 0L
+        }.onFailure {
+            log("插入克隆消息失败: ${it.message}")
+        }.getOrDefault(0L)
+    }
+
     private fun insertSystemMessage(
         talker: String?,
         content: String?,
