@@ -27,7 +27,7 @@ class EmojiCollectionLimitFeature : BaseFeature() {
     override fun onFeatureInstall(context: FeatureContext) {
         val version = WeChatApis.version()?.current() ?: return
         if (version.packageName != "com.tencent.mm" || version.versionName != "8.0.80" ||
-            version.versionCode != 3220L
+            (version.versionCode != 3220L && version.versionCode != 3204L)
         ) return
 
         // Install the hook on supported hosts so the switch can take effect during this process.
@@ -41,12 +41,16 @@ class EmojiCollectionLimitFeature : BaseFeature() {
         val runtimeKey = DexMethodCache.runtimeKey(host, loader)
         val cached = DexMethodCache.load(prefs, runtimeKey, loader, CACHE_METHOD)?.takeIf(::isLimitGetter)
         // The storage full check, collection manager and album picker share this getter.
-        val method = cached ?: context.dexKitBridge().findMethod(
+        val method = cached ?: (context.dexKitBridge().findMethod(
             FindMethod().matcher(
                 MethodMatcher().declaredClass("tr.a0").name("a").paramCount(0)
                     .returnType("int").usingEqStrings("CustomEmojiMaxSize")
             )
-        ).singleOrNull()?.getMethodInstance(loader)?.takeIf(::isLimitGetter)
+        ).singleOrNull() ?: context.dexKitBridge().findMethod(
+            FindMethod().matcher(
+                MethodMatcher().paramCount(0).returnType("int").usingEqStrings("CustomEmojiMaxSize")
+            )
+        ).firstOrNull())?.getMethodInstance(loader)?.takeIf(::isLimitGetter)
         if (method == null) {
             DexMethodCache.clear(prefs, runtimeKey, CACHE_METHOD)
             logError("未匹配收藏上限方法 tr.a0.a()I，跳过 Hook", null)

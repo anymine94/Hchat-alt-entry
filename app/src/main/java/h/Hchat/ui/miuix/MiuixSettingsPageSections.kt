@@ -4362,6 +4362,18 @@ internal fun ConversationGroupAutomaticGroupingPage(
                         ) { draft = draft.copy(automaticMutedGroups = it) }
                         InsetDivider()
                         SwitchRow(
+                            checked = draft.automaticUnmutedGroups,
+                            title = "自动归拢非免打扰群聊",
+                            summary = "仅归拢未开启微信消息免打扰的群聊"
+                        ) { draft = draft.copy(automaticUnmutedGroups = it) }
+                        InsetDivider()
+                        SwitchRow(
+                            checked = draft.automaticRemainingGroups,
+                            title = "自动合并剩余群组",
+                            summary = "自动归拢未被其他分组收录的所有剩余群聊"
+                        ) { draft = draft.copy(automaticRemainingGroups = it) }
+                        InsetDivider()
+                        SwitchRow(
                             checked = draft.automaticOwnedGroups,
                             title = "自动归拢自己创建的群聊",
                             summary = "按群资料中的群主账号识别"

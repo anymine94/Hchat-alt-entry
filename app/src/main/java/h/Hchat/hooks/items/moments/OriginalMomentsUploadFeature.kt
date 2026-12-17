@@ -149,7 +149,7 @@ private class OriginalMomentsUploadHooker(
     private fun copyWithWechatVfs(dir: String, sourcePath: String, targetName: String): Boolean {
         return runCatching {
             val loader = context.hostClassLoader()
-            val vfs = KavaReflector.loadClass("com.tencent.mm.vfs.w6", loader) ?: return false
+            val vfs = KavaReflector.loadClass("com.tencent.mm.vfs.z6", loader) ?: KavaReflector.loadClass("com.tencent.mm.vfs.w6", loader) ?: return false
             val exists = KavaReflector.findDeclaredMethod(vfs, "j", String::class.java)
             val mkdirs = KavaReflector.findDeclaredMethod(vfs, "u", String::class.java)
             val copy = KavaReflector.findDeclaredMethod(vfs, "c", String::class.java, String::class.java)

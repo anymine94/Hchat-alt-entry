@@ -35,6 +35,8 @@ data class ConversationGroup(
     val automaticAllGroups: Boolean = false,
     val automaticNewGroups: Boolean = false,
     val automaticMutedGroups: Boolean = false,
+    val automaticUnmutedGroups: Boolean = false,
+    val automaticRemainingGroups: Boolean = false,
     val automaticOwnedGroups: Boolean = false,
     val automaticEnterpriseGroups: Boolean = false,
     val automaticOfficialAccounts: Boolean = false,

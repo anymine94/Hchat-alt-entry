@@ -1,0 +1,11 @@
+id=h.Hchat.v8080
+name=Hchat (8.0.80)
+version=6.2.3
+versionCode=497
+author=Flandre6
+description=微信功能增强模块（API 102 · 静态作用域 · 8.0.80）
+minApiVersion=102
+targetApiVersion=102
+staticScope=true
+exceptionMode=protective
+autoHotReload=false

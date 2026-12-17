@@ -953,6 +953,8 @@ object ConversationGroupStore {
                         automaticAllGroups = item.booleanOrDefault("automaticAllGroups", false),
                         automaticNewGroups = item.booleanOrDefault("automaticNewGroups", false),
                         automaticMutedGroups = item.booleanOrDefault("automaticMutedGroups", false),
+                        automaticUnmutedGroups = item.booleanOrDefault("automaticUnmutedGroups", false),
+                        automaticRemainingGroups = item.booleanOrDefault("automaticRemainingGroups", false),
                         automaticOwnedGroups = item.booleanOrDefault("automaticOwnedGroups", false),
                         automaticEnterpriseGroups = item.booleanOrDefault(
                             "automaticEnterpriseGroups",
@@ -1022,6 +1024,8 @@ object ConversationGroupStore {
                 put("automaticAllGroups", group.automaticAllGroups)
                 put("automaticNewGroups", group.automaticNewGroups)
                 put("automaticMutedGroups", group.automaticMutedGroups)
+                put("automaticUnmutedGroups", group.automaticUnmutedGroups)
+                put("automaticRemainingGroups", group.automaticRemainingGroups)
                 put("automaticOwnedGroups", group.automaticOwnedGroups)
                 put("automaticEnterpriseGroups", group.automaticEnterpriseGroups)
                 put("automaticOfficialAccounts", group.automaticOfficialAccounts)
@@ -1131,6 +1135,8 @@ object ConversationGroupStore {
                 requireOptionalType<Boolean>(item, "automaticAllGroups", name, "所有群聊")
                 requireOptionalType<Boolean>(item, "automaticNewGroups", name, "新群聊")
                 requireOptionalType<Boolean>(item, "automaticMutedGroups", name, "免打扰群聊")
+                requireOptionalType<Boolean>(item, "automaticUnmutedGroups", name, "非免打扰群聊")
+                requireOptionalType<Boolean>(item, "automaticRemainingGroups", name, "剩余群聊")
                 requireOptionalType<Boolean>(item, "automaticOwnedGroups", name, "自己创建的群聊")
                 requireOptionalType<Boolean>(
                     item,
@@ -1208,6 +1214,8 @@ object ConversationGroupStore {
                         automaticAllGroups = item.booleanOrDefault("automaticAllGroups", false),
                         automaticNewGroups = item.booleanOrDefault("automaticNewGroups", false),
                         automaticMutedGroups = item.booleanOrDefault("automaticMutedGroups", false),
+                        automaticUnmutedGroups = item.booleanOrDefault("automaticUnmutedGroups", false),
+                        automaticRemainingGroups = item.booleanOrDefault("automaticRemainingGroups", false),
                         automaticOwnedGroups = item.booleanOrDefault("automaticOwnedGroups", false),
                         automaticEnterpriseGroups = item.booleanOrDefault(
                             "automaticEnterpriseGroups",

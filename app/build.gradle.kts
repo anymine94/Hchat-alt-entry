@@ -10,11 +10,11 @@ android {
     namespace = "h.Hchat"
     compileSdk = 37
 
-    val autoVersionCode = System.getenv("HCAT_VERSION_CODE")?.toIntOrNull() ?: 1
-    val autoVersionName = System.getenv("HCAT_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    val autoVersionCode = System.getenv("HCAT_VERSION_CODE")?.toIntOrNull() ?: 497
+    val autoVersionName = System.getenv("HCAT_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "6.2.3"
 
     defaultConfig {
-        applicationId = "h.Hchat"
+        applicationId = "h.Hchat.v8080"
         minSdk = 27
         targetSdk = 37
         versionCode = autoVersionCode
@@ -25,21 +25,25 @@ android {
         }
     }
 
+    val hasCustomSigning = providers.environmentVariable("HCAT_STORE_PASSWORD").orNull != null
+
     signingConfigs {
-        create("。。") {
-            storeFile = file("keystore/。。.jks")
-            storePassword = providers.environmentVariable("HCAT_STORE_PASSWORD").orNull
-                ?: error("缺少 HCAT_STORE_PASSWORD")
-            keyAlias = providers.environmentVariable("HCAT_KEY_ALIAS").orNull
-                ?: error("缺少 HCAT_KEY_ALIAS")
-            keyPassword = providers.environmentVariable("HCAT_KEY_PASSWORD").orNull
-                ?: error("缺少 HCAT_KEY_PASSWORD")
+        if (hasCustomSigning) {
+            create("。。") {
+                storeFile = file("keystore/。。.jks")
+                storePassword = providers.environmentVariable("HCAT_STORE_PASSWORD").orNull
+                    ?: error("缺少 HCAT_STORE_PASSWORD")
+                keyAlias = providers.environmentVariable("HCAT_KEY_ALIAS").orNull
+                    ?: error("缺少 HCAT_KEY_ALIAS")
+                keyPassword = providers.environmentVariable("HCAT_KEY_PASSWORD").orNull
+                    ?: error("缺少 HCAT_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("。。")
+            signingConfig = if (hasCustomSigning) signingConfigs.getByName("。。") else signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -96,7 +100,7 @@ kotlin {
 }
 
 dependencies {
-    compileOnly("de.robv.android.xposed:api:82")
+    compileOnly("io.github.libxposed:api:102.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     implementation("io.github.billywei01:fastkv:3.0.1")

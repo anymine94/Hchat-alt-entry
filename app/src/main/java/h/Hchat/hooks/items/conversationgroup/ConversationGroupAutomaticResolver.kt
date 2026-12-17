@@ -26,6 +26,7 @@ internal object ConversationGroupAutomaticResolver {
         val automaticGroups = groups.filter(ConversationGroup::automaticGroupingEnabled)
         val needsChatGroups = automaticGroups.any {
             it.automaticAllGroups || it.automaticNewGroups || it.automaticMutedGroups ||
+                it.automaticUnmutedGroups || it.automaticRemainingGroups ||
                 it.automaticOwnedGroups || it.automaticEnterpriseGroups ||
                 it.automaticGroupIds.isNotEmpty() || it.automaticGroupLabelIds.isNotEmpty()
         }
@@ -137,6 +138,13 @@ internal object ConversationGroupAutomaticResolver {
                             .getOrDefault(false)
                     })
                 }
+                if (group.automaticUnmutedGroups) {
+                    val conversations = WeChatApis.conversations()
+                    automatic.addAll(chatGroups.filter { talker ->
+                        runCatching { conversations?.isWechatDoNotDisturb(talker) == false }
+                            .getOrDefault(false)
+                    })
+                }
                 automatic.addAll(group.automaticGroupIds.filter(chatGroupIds::contains))
                 group.automaticGroupLabelIds.forEach { labelId ->
                     automatic.addAll(labelGroups[labelId].orEmpty())
@@ -154,6 +162,17 @@ internal object ConversationGroupAutomaticResolver {
                 automaticOwners.add(talker) || manualOwners[talker] == group.id
             }
             result[group.id] = effective.distinct()
+        }
+        groups.forEach { group ->
+            if (group.automaticGroupingEnabled && group.automaticRemainingGroups) {
+                val remaining = chatGroups.filter { talker ->
+                    manualOwners[talker] == null && automaticOwners.add(talker)
+                }
+                if (remaining.isNotEmpty()) {
+                    val existing = result[group.id].orEmpty()
+                    result[group.id] = (existing + remaining).distinct()
+                }
+            }
         }
         return ConversationGroupAutomaticResolution(
             conversationIds = result,

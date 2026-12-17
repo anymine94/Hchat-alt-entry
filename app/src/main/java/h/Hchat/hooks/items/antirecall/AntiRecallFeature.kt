@@ -566,15 +566,17 @@ class AntiRecallFeature : BaseFeature() {
         } else {
             noticeText(context, talker, recalledInfo, targetCreateTime, recallTime)
         }
-        if (targetCreateTime <= 0L) {
+        val result = if (targetCreateTime > 0L) {
+            localMessages.insertSystemMessageAt(talker, notice, targetCreateTime + 1L)
+        } else {
             h.Hchat.utils.HLog.e(
-                "$TAG 插入提示失败: 未定位原消息时间 talker=$talker id=$svrId " +
+                "$TAG 未定位原消息时间，改用当前时间插入撤回提示 talker=$talker id=$svrId " +
                     "origin=${recalledInfo?.originSvrId ?: 0L} new=${recalledInfo?.newMsgId ?: 0L}"
             )
-            return
+            0L
         }
-        val result = localMessages.insertSystemMessageAt(talker, notice, targetCreateTime + 1L)
-        if (result <= 0L) {
+        val finalResult = if (result > 0L) result else localMessages.insertSystemMessage(talker, notice)
+        if (finalResult <= 0L) {
             h.Hchat.utils.HLog.e("$TAG 插入提示失败: talker=$talker newmsgid=$svrId")
         }
     }

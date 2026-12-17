@@ -124,6 +124,9 @@ object ConversationGroupRuntime {
     private val nativeGroupLongClickTarget = ThreadLocal<NativeGroupLongClickTarget>()
     private val shareRecentQueryDepth = ThreadLocal<Int>()
     private val expandingShareRecentQuery = ThreadLocal<Boolean>()
+    private val activeForwardActivities = Collections.synchronizedSet(
+        Collections.newSetFromMap(WeakHashMap<android.app.Activity, Boolean>())
+    )
     private val shareRecentErrorLogAt = AtomicLong(0L)
     private val automaticAvatarSources = ConcurrentHashMap<String, String>()
     @Volatile private var effectiveConversationSnapshot: EffectiveConversationSnapshot? = null
@@ -235,6 +238,36 @@ object ConversationGroupRuntime {
                 }
             }
         )
+        listOf(
+            "com.tencent.mm.ui.mvvm.MvvmContactListUI",
+            "com.tencent.mm.ui.transmit.SelectConversationUI"
+        ).forEach { forwardUiClassName ->
+            val forwardUiClass = KavaReflector.loadClass(forwardUiClassName, context.hostClassLoader())
+            if (forwardUiClass != null) {
+                runCatching {
+                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onCreate", object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::add)
+                        }
+                    }).forEach(HookRegistry.get()::add)
+                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onResume", object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::add)
+                        }
+                    }).forEach(HookRegistry.get()::add)
+                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onPause", object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::remove)
+                        }
+                    }).forEach(HookRegistry.get()::add)
+                    de.robv.android.xposed.XposedBridge.hookAllMethods(forwardUiClass, "onDestroy", object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            (param.thisObject as? android.app.Activity)?.let(activeForwardActivities::remove)
+                        }
+                    }).forEach(HookRegistry.get()::add)
+                }
+            }
+        }
         val clickInstalled = hook(click, groupClickHook())
         val nativeGroupQueryInstalled = hook(nativeGroupQuery, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -1329,7 +1362,8 @@ object ConversationGroupRuntime {
         if (depth <= 1) shareRecentQueryDepth.remove() else shareRecentQueryDepth.set(depth - 1)
     }
 
-    private fun isShareRecentQuery(): Boolean = (shareRecentQueryDepth.get() ?: 0) > 0
+    private fun isShareRecentQuery(): Boolean =
+        (shareRecentQueryDepth.get() ?: 0) > 0 || activeForwardActivities.isNotEmpty()
 
     private fun isExpandingShareRecentQuery(): Boolean = expandingShareRecentQuery.get() == true
 
