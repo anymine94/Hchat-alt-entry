@@ -4,6 +4,8 @@ import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
@@ -202,7 +204,7 @@ private class AutoViewOriginalRuntime(
     }
 
     private fun clickAvailableOriginalAction(activity: Activity): Boolean {
-        return ORIGINAL_ACTION_IDS.any { resourceName ->
+        val byIdClicked = ORIGINAL_ACTION_IDS.any { resourceName ->
             val viewId = activity.resources.getIdentifier(
                 resourceName,
                 "id",
@@ -210,14 +212,57 @@ private class AutoViewOriginalRuntime(
             )
             if (viewId == 0) return@any false
             val action = activity.findViewById<View>(viewId) ?: return@any false
-            if (!action.isShown || !action.isEnabled || !action.hasOnClickListeners()) {
-                return@any false
-            }
-            if (action.width <= 0 || action.height <= 0 || action.alpha <= 0f) {
-                return@any false
-            }
+            if (!isClickableVisibleView(action)) return@any false
             action.performClick()
         }
+        if (byIdClicked) return true
+        val fallbackTarget = findOriginalActionByText(activity.window?.decorView) ?: return false
+        return fallbackTarget.performClick()
+    }
+
+    private fun isClickableVisibleView(view: View): Boolean {
+        if (!view.isShown || !view.isEnabled) return false
+        if (!view.hasOnClickListeners() && !view.isClickable) return false
+        return view.width > 0 && view.height > 0 && view.alpha > 0f
+    }
+
+    private fun findOriginalActionByText(root: View?): View? {
+        if (root == null || !root.isShown) return null
+        if (root is TextView) {
+            val label = (root.text?.toString().orEmpty().ifBlank { root.contentDescription?.toString().orEmpty() }).trim()
+            if (isOriginalActionLabel(label)) {
+                resolveClickableTarget(root)?.let { return it }
+            }
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findOriginalActionByText(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun isOriginalActionLabel(label: String): Boolean {
+        if (label.isBlank()) return false
+        if (label.contains("已查看") || label.contains("已完成") || label.contains("取消") ||
+            label.contains("下载中") || label.contains("%")
+        ) {
+            return false
+        }
+        return label.contains("查看原图") ||
+            label.contains("查看原视频") ||
+            label.contains("View Full Image", ignoreCase = true) ||
+            label.contains("Full Image", ignoreCase = true)
+    }
+
+    private fun resolveClickableTarget(view: View): View? {
+        var current: View? = view
+        repeat(3) {
+            val candidate = current ?: return null
+            if (isClickableVisibleView(candidate)) return candidate
+            current = candidate.parent as? View
+        }
+        return null
     }
 
     private fun clearActivity(activity: Activity) {
