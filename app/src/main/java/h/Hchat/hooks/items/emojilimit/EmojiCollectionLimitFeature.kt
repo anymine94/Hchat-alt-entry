@@ -41,19 +41,22 @@ class EmojiCollectionLimitFeature : BaseFeature() {
         val runtimeKey = DexMethodCache.runtimeKey(host, loader)
         val cached = DexMethodCache.load(prefs, runtimeKey, loader, CACHE_METHOD)?.takeIf(::isLimitGetter)
         // The storage full check, collection manager and album picker share this getter.
-        val method = cached ?: (context.dexKitBridge().findMethod(
+        val method = cached ?: context.dexKitBridge().findMethod(
             FindMethod().matcher(
                 MethodMatcher().declaredClass("tr.a0").name("a").paramCount(0)
                     .returnType("int").usingEqStrings("CustomEmojiMaxSize")
             )
-        ).singleOrNull() ?: context.dexKitBridge().findMethod(
-            FindMethod().matcher(
-                MethodMatcher().paramCount(0).returnType("int").usingEqStrings("CustomEmojiMaxSize")
-            )
-        ).firstOrNull())?.getMethodInstance(loader)?.takeIf(::isLimitGetter)
+        ).singleOrNull()?.let { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+            ?.takeIf(::isLimitGetter)
+            ?: context.dexKitBridge().findMethod(
+                FindMethod().matcher(
+                    MethodMatcher().paramCount(0).returnType("int").usingEqStrings("CustomEmojiMaxSize")
+                )
+            ).mapNotNull { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+                .firstOrNull(::isLimitGetter)
         if (method == null) {
             DexMethodCache.clear(prefs, runtimeKey, CACHE_METHOD)
-            logError("未匹配收藏上限方法 tr.a0.a()I，跳过 Hook", null)
+            logError("未匹配收藏上限方法 CustomEmojiMaxSize()I，跳过 Hook", null)
             return false
         }
 
@@ -68,7 +71,7 @@ class EmojiCollectionLimitFeature : BaseFeature() {
     }
 
     private fun isLimitGetter(method: Method): Boolean =
-        method.declaringClass.name == "tr.a0" && method.name == "a" && method.parameterCount == 0 &&
+        method.parameterCount == 0 &&
             method.returnType == Int::class.javaPrimitiveType && Modifier.isPublic(method.modifiers) &&
             Modifier.isStatic(method.modifiers)
 
