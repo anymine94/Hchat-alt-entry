@@ -301,6 +301,56 @@ object ConversationGroupRuntime {
                     .forEach(HookRegistry.get()::add)
             }
         }
+
+        val launcherUiClass = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", context.hostClassLoader())
+        if (launcherUiClass != null) {
+            runCatching {
+                de.robv.android.xposed.XposedBridge.hookAllMethods(launcherUiClass, "startChatting", object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val talker = param.args?.firstOrNull() as? String ?: return
+                        if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
+                        param.result = null
+                        val activity = param.thisObject as? android.app.Activity ?: return
+                        if (isVirtualTalker(talker)) {
+                            main.post {
+                                val groupId = ConversationGroupStore.load(activity)
+                                    .firstOrNull { virtualTalker(it.id) == talker }
+                                    ?.id ?: return@post
+                                showGroup(activity, groupId)
+                            }
+                        }
+                    }
+                }).forEach(HookRegistry.get()::add)
+            }
+        }
+
+        val startActivityForResultMethod = KavaReflector.findMethod(
+            android.app.Activity::class.java,
+            "startActivityForResult",
+            Intent::class.java,
+            Int::class.javaPrimitiveType!!,
+            Bundle::class.java
+        )
+        if (startActivityForResultMethod != null) {
+            hook(startActivityForResultMethod, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val intent = param.args?.getOrNull(0) as? Intent ?: return
+                    if (intent.component?.className != "com.tencent.mm.ui.chatting.ChattingUI") return
+                    val talker = intent.getStringExtra("Chat_User") ?: return
+                    if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
+                    param.result = null
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    if (isVirtualTalker(talker)) {
+                        main.post {
+                            val groupId = ConversationGroupStore.load(activity)
+                                .firstOrNull { virtualTalker(it.id) == talker }
+                                ?.id ?: return@post
+                            showGroup(activity, groupId)
+                        }
+                    }
+                }
+            })
+        }
         val clickInstalled = hook(click, groupClickHook())
         val nativeGroupQueryInstalled = hook(nativeGroupQuery, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -747,6 +797,8 @@ object ConversationGroupRuntime {
                         .firstOrNull { virtualTalker(it.id) == talker }
                     if (child != null) {
                         showGroup(activity, child.id)
+                    } else if (isVirtualTalker(talker)) {
+                        HLog.e("$TAG 未找到虚拟子分组配置，已拦截直接打开聊天: talker=$talker")
                     } else if (!openNativeGroupConversation(fragment, talker) &&
                         WeChatApis.conversations()?.openChat(talker) != true
                     ) {
@@ -1476,7 +1528,13 @@ object ConversationGroupRuntime {
 
     private fun openNativeGroupConversation(fragment: Any, talker: String): Boolean {
         val ui = KavaReflector.readField(fragment, "ui") ?: return false
-        val bundle = Bundle().apply { putBoolean("finish_direct", false) }
+        val bundle = Bundle().apply {
+            putBoolean("finish_direct", false)
+            if (talker.endsWith("@chatroom") || talker.endsWith("@im.chatroom")) {
+                putInt("specific_chat_from_scene", 7)
+                putBoolean("chat_from_scene_for_group_chats", true)
+            }
+        }
         val method = KavaReflector.findCompatibleMethod(
             ui.javaClass,
             "startChatting",
