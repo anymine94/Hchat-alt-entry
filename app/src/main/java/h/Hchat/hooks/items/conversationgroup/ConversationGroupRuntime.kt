@@ -128,6 +128,7 @@ object ConversationGroupRuntime {
         Collections.newSetFromMap(WeakHashMap<android.app.Activity, Boolean>())
     )
     @Volatile private var forwardLifecycleRegistered = false
+    @Volatile private var earlyVirtualGuardInstalled = false
     private val shareRecentErrorLogAt = AtomicLong(0L)
     private val automaticAvatarSources = ConcurrentHashMap<String, String>()
     @Volatile private var effectiveConversationSnapshot: EffectiveConversationSnapshot? = null
@@ -154,6 +155,77 @@ object ConversationGroupRuntime {
     @JvmStatic
     fun isInstallGenerationActive(generation: Long): Boolean =
         installGeneration.get() == generation
+
+    @JvmStatic
+    fun installEarlyVirtualChatGuard(context: FeatureContext): Unit = synchronized(lifecycleLock) {
+        if (earlyVirtualGuardInstalled) return
+        earlyVirtualGuardInstalled = true
+        val loader = context.hostClassLoader()
+
+        val redirectToGroupPage: (android.app.Activity, String) -> Unit = { activity, talker ->
+            if (isVirtualTalker(talker)) {
+                runCatching {
+                    activity.startActivity(
+                        Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
+                            putExtra(CONTACT_USER_EXTRA, talker)
+                        }
+                    )
+                }
+            }
+        }
+
+        val launcherUiClass = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", loader)
+        if (launcherUiClass != null) {
+            runCatching {
+                de.robv.android.xposed.XposedBridge.hookAllMethods(launcherUiClass, "startChatting", object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val talker = param.args?.firstOrNull() as? String ?: return
+                        if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
+                        param.result = null
+                        val activity = param.thisObject as? android.app.Activity ?: return
+                        main.post { redirectToGroupPage(activity, talker) }
+                    }
+                }).forEach(HookRegistry.get()::add)
+            }
+        }
+
+        val startActivityForResultMethod = KavaReflector.findMethod(
+            android.app.Activity::class.java,
+            "startActivityForResult",
+            Intent::class.java,
+            Int::class.javaPrimitiveType!!,
+            Bundle::class.java
+        )
+        if (startActivityForResultMethod != null) {
+            hook(startActivityForResultMethod, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val intent = param.args?.getOrNull(0) as? Intent ?: return
+                    if (intent.component?.className != "com.tencent.mm.ui.chatting.ChattingUI") return
+                    val talker = intent.getStringExtra("Chat_User") ?: return
+                    if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
+                    param.result = null
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    main.post { redirectToGroupPage(activity, talker) }
+                }
+            })
+        }
+
+        val chattingUiClass = KavaReflector.loadClass("com.tencent.mm.ui.chatting.ChattingUI", loader)
+        if (chattingUiClass != null) {
+            val chattingOnCreate = KavaReflector.findMethod(chattingUiClass, "onCreate", Bundle::class.java)
+            if (chattingOnCreate != null) {
+                hook(chattingOnCreate, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val activity = param.thisObject as? android.app.Activity ?: return
+                        val talker = activity.intent?.getStringExtra("Chat_User") ?: return
+                        if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
+                        redirectToGroupPage(activity, talker)
+                        activity.finish()
+                    }
+                })
+            }
+        }
+    }
 
     @JvmStatic
     fun install(context: FeatureContext, generation: Long): Boolean = synchronized(lifecycleLock) {
@@ -300,56 +372,6 @@ object ConversationGroupRuntime {
                 de.robv.android.xposed.XposedBridge.hookAllMethods(wcdbClass, "rawQuery", forwardSqlHook)
                     .forEach(HookRegistry.get()::add)
             }
-        }
-
-        val launcherUiClass = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", context.hostClassLoader())
-        if (launcherUiClass != null) {
-            runCatching {
-                de.robv.android.xposed.XposedBridge.hookAllMethods(launcherUiClass, "startChatting", object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val talker = param.args?.firstOrNull() as? String ?: return
-                        if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
-                        param.result = null
-                        val activity = param.thisObject as? android.app.Activity ?: return
-                        if (isVirtualTalker(talker)) {
-                            main.post {
-                                val groupId = ConversationGroupStore.load(activity)
-                                    .firstOrNull { virtualTalker(it.id) == talker }
-                                    ?.id ?: return@post
-                                showGroup(activity, groupId)
-                            }
-                        }
-                    }
-                }).forEach(HookRegistry.get()::add)
-            }
-        }
-
-        val startActivityForResultMethod = KavaReflector.findMethod(
-            android.app.Activity::class.java,
-            "startActivityForResult",
-            Intent::class.java,
-            Int::class.javaPrimitiveType!!,
-            Bundle::class.java
-        )
-        if (startActivityForResultMethod != null) {
-            hook(startActivityForResultMethod, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val intent = param.args?.getOrNull(0) as? Intent ?: return
-                    if (intent.component?.className != "com.tencent.mm.ui.chatting.ChattingUI") return
-                    val talker = intent.getStringExtra("Chat_User") ?: return
-                    if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
-                    param.result = null
-                    val activity = param.thisObject as? android.app.Activity ?: return
-                    if (isVirtualTalker(talker)) {
-                        main.post {
-                            val groupId = ConversationGroupStore.load(activity)
-                                .firstOrNull { virtualTalker(it.id) == talker }
-                                ?.id ?: return@post
-                            showGroup(activity, groupId)
-                        }
-                    }
-                }
-            })
         }
         val clickInstalled = hook(click, groupClickHook())
         val nativeGroupQueryInstalled = hook(nativeGroupQuery, object : XC_MethodHook() {
