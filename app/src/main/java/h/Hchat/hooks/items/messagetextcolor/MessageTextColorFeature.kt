@@ -74,14 +74,29 @@ private class MessageTextColorRenderer(
     private val neatMethodMissCache = ConcurrentHashMap.newKeySet<String>()
     private val neatFieldCache = ConcurrentHashMap<Class<*>, Field>()
     private val neatFieldMissCache = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val isWeChat3204: Boolean by lazy {
+        val versionCode = runCatching {
+            val info = context.hostContext().packageManager.getPackageInfo(HOST_PACKAGE, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }.getOrDefault(0L)
+        versionCode in 3200L..3210L
+    }
     private val messageBodyViewId by lazy {
-        context.hostContext().resources.getIdentifier(MESSAGE_BODY_VIEW_RESOURCE, "id", HOST_PACKAGE)
+        val name = if (isWeChat3204) "c63" else MESSAGE_BODY_VIEW_RESOURCE
+        context.hostContext().resources.getIdentifier(name, "id", HOST_PACKAGE)
     }
     private val voipTextViewId by lazy {
-        context.hostContext().resources.getIdentifier(VOIP_TEXT_VIEW_RESOURCE, "id", HOST_PACKAGE)
+        val name = if (isWeChat3204) "c41" else VOIP_TEXT_VIEW_RESOURCE
+        context.hostContext().resources.getIdentifier(name, "id", HOST_PACKAGE)
     }
     private val chatRecordTextViewIds by lazy {
-        CHAT_RECORD_TEXT_VIEW_RESOURCES.mapNotNull { name ->
+        val names = if (isWeChat3204) CHAT_RECORD_TEXT_VIEW_RESOURCES_3204 else CHAT_RECORD_TEXT_VIEW_RESOURCES
+        names.mapNotNull { name ->
             context.hostContext().resources.getIdentifier(name, "id", HOST_PACKAGE)
                 .takeIf { it != 0 }
         }
@@ -1147,5 +1162,6 @@ private class MessageTextColorRenderer(
         const val CACHE_ADAPTER_BIND = "adapter_bind"
         const val MAX_SHADER_RETRIES = 2
         val CHAT_RECORD_TEXT_VIEW_RESOURCES = listOf("bjx", "bj2")
+        val CHAT_RECORD_TEXT_VIEW_RESOURCES_3204 = listOf("c5a", "c5b", "c4u")
     }
 }

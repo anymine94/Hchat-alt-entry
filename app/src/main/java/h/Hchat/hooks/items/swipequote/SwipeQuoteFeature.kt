@@ -1233,12 +1233,22 @@ private class SwipeQuoteAdapter(
         val chattingContext = KavaReflector.invokeMethod(footer, "getChattingContext") ?: return null
         val chattingContextHost = KavaReflector.invokeMethod(chattingContext, "a") ?: return null
         val manager = KavaReflector.readField(chattingContextHost, "c") ?: return null
-        val interfaces = KavaReflector.loadClass("rb4.i1", context.hostClassLoader())?.let { listOf(it) }
-            ?: emptyList()
+        val interfaces = listOf("wl5.i1", "rb4.i1").mapNotNull {
+            KavaReflector.loadClass(it, context.hostClassLoader())
+        }
         for (interfaceClass in interfaces) {
             val method = KavaReflector.findCompatibleMethod(manager.javaClass, "a", interfaceClass) ?: continue
             val component = KavaReflector.invoke(method, manager, interfaceClass)
             if (component != null && findFooterRefreshMethods(component.javaClass).isNotEmpty()) return component
+        }
+        for (field in KavaReflector.declaredFields(manager.javaClass)) {
+            if (KavaReflector.isStatic(field)) continue
+            val map = KavaReflector.readField(field, manager) as? Map<*, *> ?: continue
+            for (component in map.values) {
+                if (component != null && findFooterRefreshMethods(component.javaClass).isNotEmpty()) {
+                    return component
+                }
+            }
         }
         return null
     }

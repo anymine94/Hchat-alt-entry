@@ -42,6 +42,7 @@ internal object ConversationTabsRuntime {
     private const val MAIN_VIEW_CLASS = "com.tencent.mm.ui.conversation.MainUIView"
     private const val CONTENT_ID_NAME = "jlt"
     private const val ACTION_BAR_ID_NAME = "ei"
+    private const val ACTION_BAR_ID_NAME_3204 = "ez"
     private val main = Handler(Looper.getMainLooper())
     private val worker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue<Runnable>(1),
@@ -194,8 +195,9 @@ internal object ConversationTabsRuntime {
             // content layer. Wait for onResume, when the native bounce hierarchy exists.
             return null
         }
-        val actionBarId = root.resources.getIdentifier(ACTION_BAR_ID_NAME, "id", "com.tencent.mm")
-        if (actionBarId == 0 || fixedParent.findViewWithTag<View>(ROOT_TAG) != null) return null
+        val actionBarName = if (isWeChat3204(original.context)) ACTION_BAR_ID_NAME_3204 else ACTION_BAR_ID_NAME
+        val actionBarId = root.resources.getIdentifier(actionBarName, "id", "com.tencent.mm")
+        if (fixedParent.findViewWithTag<View>(ROOT_TAG) != null) return null
         val strip = HorizontalScrollView(original.context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -244,12 +246,53 @@ internal object ConversationTabsRuntime {
 
     /** The controller's page-local content frame, outside any optional bounce wrapper. */
     private fun findFixedParent(root: View): FrameLayout? {
-        val id = root.resources.getIdentifier(CONTENT_ID_NAME, "id", "com.tencent.mm")
-        if (id == 0) return null
+        if (!isWeChat3204(root.context)) {
+            val id = root.resources.getIdentifier(CONTENT_ID_NAME, "id", "com.tencent.mm")
+            if (id != 0) {
+                var parent = root.parent
+                while (parent is ViewGroup) {
+                    if (parent.id == id) return parent as? FrameLayout
+                    parent = parent.parent
+                }
+            }
+            return null
+        }
+        var fallbackFrame: FrameLayout? = null
         var parent = root.parent
         while (parent is ViewGroup) {
-            if (parent.id == id) return parent as? FrameLayout
+            if (parent is FrameLayout) {
+                if (parent.id != View.NO_ID && parent.id != android.R.id.content) {
+                    return parent
+                }
+                if (fallbackFrame == null) fallbackFrame = parent
+            }
             parent = parent.parent
+        }
+        return fallbackFrame
+    }
+
+    private fun isWeChat3204(ctx: android.content.Context): Boolean {
+        val versionCode = runCatching {
+            val info = ctx.packageManager.getPackageInfo("com.tencent.mm", 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }.getOrDefault(0L)
+        return versionCode in 3200L..3210L
+    }
+
+    private fun findActionBarContainer(view: View?): View? {
+        if (view == null) return null
+        if (view.javaClass.name == "androidx.appcompat.widget.ActionBarContainer" && view.isShown) {
+            return view
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findActionBarContainer(view.getChildAt(i))?.let { return it }
+            }
         }
         return null
     }
@@ -321,7 +364,8 @@ internal object ConversationTabsRuntime {
             }
             if (host.actionBar?.isAttachedToWindow != true ||
                 host.actionBar?.rootView !== host.root.rootView) {
-                host.actionBar = host.root.rootView.findViewById(host.actionBarId)
+                host.actionBar = (if (host.actionBarId != 0) host.root.rootView.findViewById(host.actionBarId) else null)
+                    ?: findActionBarContainer(host.root.rootView)
             }
         }
         val actionBar = host.actionBar

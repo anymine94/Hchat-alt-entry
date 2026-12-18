@@ -71,8 +71,34 @@ private class MessageBubbleRenderer(
     private val messageNestedFieldCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val nativeMessageClassCache = ConcurrentHashMap<Class<*>, Boolean>()
     private val bindStates = ThreadLocal<ArrayDeque<BindState>>()
+    private val isWeChat3204: Boolean by lazy {
+        val versionCode = runCatching {
+            val info = context.hostContext().packageManager.getPackageInfo(HOST_PACKAGE, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }.getOrDefault(0L)
+        versionCode in 3200L..3210L
+    }
+    private val defaultBubbleViewResource: String
+        get() = if (isWeChat3204) "c5t" else DEFAULT_BUBBLE_VIEW_RESOURCE
+    private val textBubbleViewResource: String
+        get() = if (isWeChat3204) "c63" else TEXT_BUBBLE_VIEW_RESOURCE
+    private val patBubbleContainerResource: String
+        get() = if (isWeChat3204) "" else PAT_BUBBLE_CONTAINER_RESOURCE
+    private val specializedBubbleViewResources: List<String>
+        get() = if (isWeChat3204) SPECIALIZED_BUBBLE_VIEW_RESOURCES_3204 else SPECIALIZED_BUBBLE_VIEW_RESOURCES
+    private val bubbleViewResources: List<String>
+        get() = buildList {
+            add(defaultBubbleViewResource)
+            if (patBubbleContainerResource.isNotEmpty()) add(patBubbleContainerResource)
+            addAll(specializedBubbleViewResources)
+        }
     private val bubbleViewIds by lazy {
-        BUBBLE_VIEW_RESOURCES.associateWith { name ->
+        bubbleViewResources.associateWith { name ->
             context.hostContext().resources.getIdentifier(name, "id", HOST_PACKAGE)
         }.filterValues { it != 0 }
     }
@@ -89,7 +115,7 @@ private class MessageBubbleRenderer(
             MessageBubbleStore.preload(context.hostContext(), useDarkAssets)
         }
         if (bubbleViewIds.isEmpty()) {
-            HLog.e("$TAG 未找到聊天气泡资源: ${BUBBLE_VIEW_RESOURCES.joinToString()}")
+            HLog.e("$TAG 未找到聊天气泡资源: ${bubbleViewResources.joinToString()}")
             return false
         }
         val method = locateAdapterBindMethod() ?: run {
@@ -350,7 +376,7 @@ private class MessageBubbleRenderer(
             return resolveSystemBubbleTargets(root, holder, isPatMessage)
         }
         if (isGroupSolitaireMessage) {
-            val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+            val textBubbleId = bubbleViewIds[textBubbleViewResource]
             if (textBubbleId != null) {
                 (holderViewsById(holder)[textBubbleId] ?: root.findViewById<View>(textBubbleId))
                     ?.takeIf { isBubbleCandidate(it, root) }
@@ -363,9 +389,9 @@ private class MessageBubbleRenderer(
 
         val holderViews = holderViewsById(holder)
         val specialized = LinkedHashSet<View>()
-        SPECIALIZED_BUBBLE_VIEW_RESOURCES.forEach { name ->
+        specializedBubbleViewResources.forEach { name ->
             val id = bubbleViewIds[name] ?: return@forEach
-            if (name == TEXT_BUBBLE_VIEW_RESOURCE && messageType == VOICE_MESSAGE_TYPE) return@forEach
+            if (name == textBubbleViewResource && messageType == VOICE_MESSAGE_TYPE) return@forEach
             (holderViews[id] ?: root.findViewById<View>(id))
                 ?.takeIf { isBubbleCandidate(it, root) }
                 ?.let(specialized::add)
@@ -376,7 +402,7 @@ private class MessageBubbleRenderer(
             ?.takeIf { isBubbleCandidate(it, root) }
             ?.let { return listOf(it) }
 
-        val defaultId = bubbleViewIds[DEFAULT_BUBBLE_VIEW_RESOURCE] ?: return emptyList()
+        val defaultId = bubbleViewIds[defaultBubbleViewResource] ?: return emptyList()
         return root.findViewById<View>(defaultId)
             ?.takeIf { isBubbleCandidate(it, root) }
             ?.let(::listOf)
@@ -388,7 +414,7 @@ private class MessageBubbleRenderer(
             val patTargets = resolvePatBubbleTargets(root)
             if (patTargets.isNotEmpty()) return patTargets
         }
-        val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+        val textBubbleId = bubbleViewIds[textBubbleViewResource]
         if (textBubbleId != null) {
             holderViewsById(holder)[textBubbleId]
                 ?.takeIf { isViewWithinRoot(it, root) }
@@ -401,7 +427,7 @@ private class MessageBubbleRenderer(
     }
 
     private fun resolvePatBubbleTargets(root: View): List<View> {
-        val container = bubbleViewIds[PAT_BUBBLE_CONTAINER_RESOURCE]
+        val container = patBubbleContainerResource.takeIf { it.isNotEmpty() }?.let { bubbleViewIds[it] }
             ?.let { root.findViewById<View>(it) }
             ?.takeIf { isViewWithinRoot(it, root) }
             ?: root
@@ -443,7 +469,7 @@ private class MessageBubbleRenderer(
     }
 
     private fun resolveQuoteBodyTarget(root: View, messageContent: String): View? {
-        val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE] ?: return null
+        val textBubbleId = bubbleViewIds[textBubbleViewResource] ?: return null
         val candidates = ArrayList<View>()
         collectViewsById(root, textBubbleId, candidates)
         val valid = candidates.filter { isBubbleCandidate(it, root) }
@@ -469,7 +495,7 @@ private class MessageBubbleRenderer(
     }
 
     private fun resolveVoiceTextTargets(root: View, holder: Any?): List<TextTarget> {
-        val textViewId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE] ?: return emptyList()
+        val textViewId = bubbleViewIds[textBubbleViewResource] ?: return emptyList()
         val view = holderViewsById(holder)[textViewId] ?: root.findViewById(textViewId) ?: return emptyList()
         if (!isViewWithinRoot(view, root)) return emptyList()
         return textTarget(view)?.let(::listOf).orEmpty()
@@ -526,7 +552,7 @@ private class MessageBubbleRenderer(
     }
 
     private fun isSystemTextTarget(view: View): Boolean {
-        return view.id == bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+        return view.id == bubbleViewIds[textBubbleViewResource]
     }
 
     private fun holderMainContainerView(holder: Any?): View? {
@@ -641,7 +667,7 @@ private class MessageBubbleRenderer(
         )
         view.setTag(R.id.hchat_message_bubble_original, state)
         view.background = drawable
-        val textBubbleId = bubbleViewIds[TEXT_BUBBLE_VIEW_RESOURCE]
+        val textBubbleId = bubbleViewIds[textBubbleViewResource]
         if (textBubbleId != null && view.id == textBubbleId) {
             val drawablePadding = Rect()
             val hasHorizontalPadding = drawable.getPadding(drawablePadding) &&
@@ -1037,6 +1063,14 @@ private class MessageBubbleRenderer(
             "bro",
             "bs0",
             "bs2"
+        )
+        val SPECIALIZED_BUBBLE_VIEW_RESOURCES_3204 = listOf(
+            "c63",
+            "ce8",
+            "ce_",
+            "cea",
+            "ceb",
+            "cel"
         )
         val BUBBLE_VIEW_RESOURCES = listOf(
             DEFAULT_BUBBLE_VIEW_RESOURCE,

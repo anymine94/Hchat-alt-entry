@@ -40,19 +40,17 @@ internal class FinderFeedDetailResolver private constructor(
             HLog.e("$TAG 视频号 objectId 无效: $objectId")
             return null
         }
+        val resolvedScene = commentScene.takeIf { it > 0 } ?: DEFAULT_COMMENT_SCENE
         val scene = KavaReflector.newInstance(
             requestConstructor,
-            feedId,
-            objectNonceId,
-            commentScene.takeIf { it > 0 } ?: DEFAULT_COMMENT_SCENE,
-            System.identityHashCode(this)
+            *buildRequestArgs(requestConstructor, feedId, objectNonceId, resolvedScene)
         ) ?: run {
             HLog.e("$TAG 创建视频号详情请求失败: objectId=$objectId")
             return null
         }
         val request = PendingRequest(feedId)
         pending[scene] = request
-        val sent = runCatching { WeChatApis.network()?.sendRequest(scene) == true }
+        val sent = runCatching { dispatchRequest(scene, requestConstructor.parameterCount) }
             .onFailure { request.failure = it }
             .getOrDefault(false)
         if (!sent) {
@@ -91,8 +89,8 @@ internal class FinderFeedDetailResolver private constructor(
     companion object {
         private const val TAG = "[Hchat:FinderDetail]"
         private const val PREFS_NAME = "Hchat_finder_feed_detail_cache"
-        private const val CACHE_CONSTRUCTOR = "request_constructor_v2"
-        private const val CACHE_CALLBACK = "request_callback_v2"
+        private const val CACHE_CONSTRUCTOR = "request_constructor_v3"
+        private const val CACHE_CALLBACK = "request_callback_v3"
         private const val CGI_URI = "/cgi-bin/micromsg-bin/findergetcommentdetail"
         private const val FINDER_OBJECT_CLASS = "com.tencent.mm.protocal.protobuf.FinderObject"
         private const val FEED_OBJECT_FIELD_INDEX = 2
@@ -152,6 +150,8 @@ internal class FinderFeedDetailResolver private constructor(
             }.onFailure {
                 HLog.e("$TAG DexKit定位视频号详情请求失败: ${it.message}", it)
             }.getOrDefault(emptyList())
+            val exactFour = candidates.filter { it.parameterCount == 4 }
+            if (exactFour.size == 1) return exactFour.single()
             if (candidates.size != 1) {
                 HLog.e("$TAG 视频号详情请求候选数量异常: count=${candidates.size}")
             }
@@ -159,27 +159,91 @@ internal class FinderFeedDetailResolver private constructor(
         }
 
         private fun isRequestConstructor(constructor: Constructor<*>): Boolean {
-            return constructor.parameterTypes.contentEquals(
-                arrayOf(
-                    java.lang.Long.TYPE,
-                    String::class.java,
-                    java.lang.Integer.TYPE,
-                    java.lang.Integer.TYPE
+            val types = constructor.parameterTypes
+            if (types.contentEquals(
+                    arrayOf(
+                        java.lang.Long.TYPE,
+                        String::class.java,
+                        java.lang.Integer.TYPE,
+                        java.lang.Integer.TYPE
+                    )
                 )
-            )
+            ) {
+                return true
+            }
+            return types.size >= 6 &&
+                types[0] == java.lang.Long.TYPE &&
+                types[1] == String::class.java &&
+                types[2] == java.lang.Integer.TYPE &&
+                types[3] == java.lang.Integer.TYPE &&
+                types[types.size - 2] == java.lang.Integer.TYPE &&
+                !types.last().isPrimitive
+        }
+
+        private fun buildRequestArgs(
+            constructor: Constructor<*>,
+            feedId: Long,
+            objectNonceId: String,
+            commentScene: Int
+        ): Array<Any?> {
+            val types = constructor.parameterTypes
+            if (types.size == 4) {
+                return arrayOf(feedId, objectNonceId, commentScene, System.identityHashCode(this))
+            }
+            val args = arrayOfNulls<Any?>(types.size)
+            args[0] = feedId
+            args[1] = objectNonceId
+            args[2] = commentScene
+            args[3] = 0
+            for (i in 4 until types.size - 2) {
+                args[i] = defaultArgValue(types[i])
+            }
+            args[types.size - 2] = (-1) shl 4
+            args[types.size - 1] = null
+            return args
+        }
+
+        private fun defaultArgValue(type: Class<*>): Any? = when (type) {
+            java.lang.Boolean.TYPE -> false
+            java.lang.Byte.TYPE -> 0.toByte()
+            java.lang.Short.TYPE -> 0.toShort()
+            java.lang.Integer.TYPE -> 0
+            java.lang.Long.TYPE -> 0L
+            java.lang.Float.TYPE -> 0f
+            java.lang.Double.TYPE -> 0.0
+            java.lang.Character.TYPE -> '\u0000'
+            else -> null
+        }
+
+        private fun dispatchRequest(scene: Any, paramCount: Int): Boolean {
+            if (paramCount >= 6) {
+                val cgiRun = KavaReflector.findMethodRecursive(scene.javaClass, "j")
+                    ?.takeIf { it.parameterCount == 0 }
+                if (cgiRun != null) {
+                    val result = KavaReflector.invoke(cgiRun, scene)
+                    if (result != null) return true
+                }
+            }
+            return WeChatApis.network()?.sendRequest(scene) == true
         }
 
         private fun isCallbackMethod(method: Method, owner: Class<*>): Boolean {
             val types = method.parameterTypes
-            return method.declaringClass == owner &&
-                method.returnType == Void.TYPE &&
-                types.size == 6 &&
+            if (method.declaringClass != owner || method.returnType != Void.TYPE) return false
+            val isLegacyNetScene = types.size == 6 &&
                 types[0] == java.lang.Integer.TYPE &&
                 types[1] == java.lang.Integer.TYPE &&
                 types[2] == java.lang.Integer.TYPE &&
                 types[3] == String::class.java &&
                 !types[4].isPrimitive &&
                 types[5] == ByteArray::class.java
+            val isCgiCallback = types.size == 5 &&
+                types[0] == java.lang.Integer.TYPE &&
+                types[1] == java.lang.Integer.TYPE &&
+                types[2] == String::class.java &&
+                !types[3].isPrimitive &&
+                !types[4].isPrimitive
+            return isLegacyNetScene || isCgiCallback
         }
 
         private fun installCallbackHook(method: Method): Boolean {
@@ -189,13 +253,27 @@ internal class FinderFeedDetailResolver private constructor(
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val scene = param.thisObject ?: return
                         val request = pending.remove(scene) ?: return
-                        val errType = (param.args.getOrNull(1) as? Number)?.toInt() ?: -1
-                        val errCode = (param.args.getOrNull(2) as? Number)?.toInt() ?: -1
+                        val args = param.args ?: return
+                        val (errType, errCode, respObj, rawBytes) = if (args.size >= 6) {
+                            CallbackPayload(
+                                errType = (args.getOrNull(1) as? Number)?.toInt() ?: -1,
+                                errCode = (args.getOrNull(2) as? Number)?.toInt() ?: -1,
+                                response = args.getOrNull(4),
+                                rawBytes = args.getOrNull(5) as? ByteArray
+                            )
+                        } else {
+                            CallbackPayload(
+                                errType = (args.getOrNull(0) as? Number)?.toInt() ?: -1,
+                                errCode = (args.getOrNull(1) as? Number)?.toInt() ?: -1,
+                                response = args.getOrNull(3),
+                                rawBytes = null
+                            )
+                        }
                         if (errType == 0 && errCode == 0) {
                             request.finderObject = extractFinderObject(
                                 scene,
-                                param.args.getOrNull(4),
-                                param.args.getOrNull(5) as? ByteArray,
+                                respObj,
+                                rawBytes,
                                 request.feedId
                             )
                             if (request.finderObject == null) {
@@ -216,6 +294,13 @@ internal class FinderFeedDetailResolver private constructor(
                 false
             }
         }
+
+        private data class CallbackPayload(
+            val errType: Int,
+            val errCode: Int,
+            val response: Any?,
+            val rawBytes: ByteArray?
+        )
 
         private fun extractFinderObject(
             scene: Any,
