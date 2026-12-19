@@ -16,7 +16,7 @@ class ConversationGroupFeature : BaseFeature() {
     override fun onFeatureInstall(context: FeatureContext) {
         ConversationGroupRuntime.installEarlyVirtualChatGuard(context)
         val generation = ConversationGroupRuntime.beginInstall()
-        DexInstallScheduler.schedule(ID, name(), stage = DexInstallScheduler.Stage.BRIDGE) {
+        DexInstallScheduler.schedule(ID, name(), stage = DexInstallScheduler.Stage.BRIDGE, priority = -100) {
             if (!ConversationGroupRuntime.isInstallGenerationActive(generation)) {
                 true
             } else {

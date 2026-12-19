@@ -129,6 +129,10 @@ object ConversationGroupRuntime {
     )
     @Volatile private var forwardLifecycleRegistered = false
     @Volatile private var earlyVirtualGuardInstalled = false
+    @Volatile private var coreHooksInstalled = false
+    @Volatile private var nativePageHooksInstalled = false
+    @Volatile private var pendingEarlyOpen: Pair<WeakReference<Activity>, String>? = null
+    private val activeNativeGroupFragments = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
     private val shareRecentErrorLogAt = AtomicLong(0L)
     private val automaticAvatarSources = ConcurrentHashMap<String, String>()
     @Volatile private var effectiveConversationSnapshot: EffectiveConversationSnapshot? = null
@@ -161,15 +165,25 @@ object ConversationGroupRuntime {
         if (earlyVirtualGuardInstalled) return
         earlyVirtualGuardInstalled = true
         val loader = context.hostClassLoader()
+        installNativeGroupPageHooks(context)
 
         val redirectToGroupPage: (android.app.Activity, String) -> Unit = { activity, talker ->
             if (isVirtualTalker(talker)) {
-                runCatching {
-                    activity.startActivity(
-                        Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
-                            putExtra(CONTACT_USER_EXTRA, talker)
-                        }
-                    )
+                if (!coreHooksInstalled) {
+                    pendingEarlyOpen = WeakReference(activity) to talker
+                    Toast.makeText(
+                        activity.applicationContext,
+                        "分组正在加载，请稍候...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    runCatching {
+                        activity.startActivity(
+                            Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
+                                putExtra(CONTACT_USER_EXTRA, talker)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -465,12 +479,39 @@ object ConversationGroupRuntime {
                 addConversationGroupMenuItem(param)
             }
         })
-        return homeProjectionInstalled && queryInstalled && shareRecentAdapterInstalled &&
+        val allInstalled = homeProjectionInstalled && queryInstalled && shareRecentAdapterInstalled &&
             shareRecentForwardQueryInstalled && clickInstalled &&
             nativeGroupQueryInstalled && nativeGroupClickInstalled && nativeGroupRefreshInstalled &&
             nativeGroupMarkReadInstalled && nativeSetPinnedInstalled && nativeUnsetPinnedInstalled &&
             nativeHideConversationInstalled && nativeGroupStatusInstalled && nativePageInstalled &&
             conversationMenuInstalled
+        if (nativeGroupQueryInstalled && nativeGroupRefreshInstalled && nativePageInstalled) {
+            coreHooksInstalled = true
+            main.post {
+                val fragments = synchronized(activeNativeGroupFragments) {
+                    activeNativeGroupFragments.keys.toList()
+                }
+                fragments.forEach { fragment ->
+                    customizeNativeGroupPage(fragment, context.hostContext())
+                }
+                val pending = pendingEarlyOpen
+                pendingEarlyOpen = null
+                if (pending != null) {
+                    val activity = pending.first.get()
+                    val talker = pending.second
+                    if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                        runCatching {
+                            activity.startActivity(
+                                Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
+                                    putExtra(CONTACT_USER_EXTRA, talker)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return allInstalled
     }
 
     @JvmStatic
@@ -528,6 +569,11 @@ object ConversationGroupRuntime {
         parentUpdateMethod = null
         nativeGroupRefreshMethod = null
         hookedMethods.clear()
+        earlyVirtualGuardInstalled = false
+        coreHooksInstalled = false
+        nativePageHooksInstalled = false
+        pendingEarlyOpen = null
+        synchronized(activeNativeGroupFragments) { activeNativeGroupFragments.clear() }
         synchronized(menuBindings) { menuBindings.clear() }
         synchronized(nativeGroupMenuBindings) { nativeGroupMenuBindings.clear() }
         synchronized(nativeGroupAdapterParents) { nativeGroupAdapterParents.clear() }
@@ -846,6 +892,7 @@ object ConversationGroupRuntime {
     }
 
     private fun installNativeGroupPageHooks(context: FeatureContext): Boolean {
+        if (nativePageHooksInstalled) return true
         val fragmentClass = KavaReflector.loadClass(NATIVE_GROUP_FRAGMENT, context.hostClassLoader())
             ?: return false
         val lifecycle = KavaReflector.findDeclaredMethod(
@@ -879,6 +926,9 @@ object ConversationGroupRuntime {
         })
         val lifecycleInstalled = hook(lifecycle, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
+                if (nativeGroupTalker(param.thisObject) != null) {
+                    activeNativeGroupFragments[param.thisObject] = true
+                }
                 customizeNativeGroupPage(param.thisObject, context.hostContext())
             }
         })
@@ -887,7 +937,10 @@ object ConversationGroupRuntime {
             hook(method, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     nativeGroupPageParent.remove()
-                    nativeGroupTalker(param.thisObject)?.let(nativeGroupPageParent::set)
+                    nativeGroupTalker(param.thisObject)?.let {
+                        activeNativeGroupFragments[param.thisObject] = true
+                        nativeGroupPageParent.set(it)
+                    }
                 }
 
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -908,7 +961,9 @@ object ConversationGroupRuntime {
         if (!parentExtraInstalled || !lifecycleInstalled || !lifecycleContextInstalled) {
             HLog.e("$TAG 微信原生分组页面 Hook 安装不完整: fragment=$NATIVE_GROUP_FRAGMENT")
         }
-        return parentExtraInstalled && lifecycleInstalled && lifecycleContextInstalled
+        val ok = parentExtraInstalled && lifecycleInstalled && lifecycleContextInstalled
+        if (ok) nativePageHooksInstalled = true
+        return ok
     }
 
     private fun customizeNativeGroupPage(fragment: Any?, context: Context) {
