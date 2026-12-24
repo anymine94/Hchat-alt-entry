@@ -103,7 +103,8 @@ private class RemoveShareSourceHooker(
         val clazz = KavaReflector.loadClass(DIRECT_CHAT_APP_MSG_CLASS, context.hostClassLoader())
             ?: return null
         return KavaReflector.declaredMethods(clazz)
-            .firstOrNull(::isChatSendAppMsgMethod)
+            .filter(::isChatSendAppMsgMethod)
+            .maxByOrNull { it.parameterTypes.size }
     }
 
     private fun locateChatSendMethodWithDexKit(): Method? {
@@ -112,7 +113,7 @@ private class RemoveShareSourceHooker(
             ?.takeIf(::isChatSendAppMsgMethod)
             ?.let { return it }
 
-        val method = runCatching {
+        val ownerClass = runCatching {
             context.dexKitBridge().findMethod(
                 FindMethod().apply {
                     matcher(MethodMatcher().apply {
@@ -124,11 +125,15 @@ private class RemoveShareSourceHooker(
                     })
                 }
             ).mapNotNull { data ->
-                runCatching { data.getMethodInstance(context.hostClassLoader()) }.getOrNull()
-            }.firstOrNull(::isChatSendAppMsgMethod)
+                runCatching { data.getMethodInstance(context.hostClassLoader()).declaringClass }.getOrNull()
+            }.firstOrNull()
         }.onFailure {
             logger("DexKit 定位第三方分享消息发送入口失败", it)
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        val method = KavaReflector.declaredMethods(ownerClass)
+            .filter(::isChatSendAppMsgMethod)
+            .maxByOrNull { it.parameterTypes.size }
 
         if (method != null) {
             DexMethodCache.save(methodPrefs, runtimeKey, CACHE_CHAT_METHOD, method)
@@ -182,10 +187,10 @@ private class RemoveShareSourceHooker(
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (!isEnabled()) return
                     val args = param.args ?: return
-                    val wxMsg = args.getOrNull(1) ?: return
+                    val wxMsg = args.getOrNull(0) ?: return
                     if (isMiniProgramMessage(wxMsg)) return
+                    args[1] = ""
                     args[2] = ""
-                    args[3] = ""
                 }
             })
             true
@@ -205,8 +210,8 @@ private class RemoveShareSourceHooker(
                     val args = param.args ?: return
                     val wxMsg = args.getOrNull(0) ?: return
                     if (isMiniProgramMessage(wxMsg)) return
-                    args[1] = ""
                     args[2] = ""
+                    args[3] = ""
                 }
             })
             true
@@ -222,11 +227,12 @@ private class RemoveShareSourceHooker(
         return Modifier.isStatic(method.modifiers) &&
             !Modifier.isAbstract(method.modifiers) &&
             method.returnType == Integer.TYPE &&
-            types.size >= 6 &&
-            types[1].name == WX_MEDIA_MESSAGE_CLASS &&
+            types.size >= 10 &&
+            types[0].name == WX_MEDIA_MESSAGE_CLASS &&
+            types[1] == String::class.java &&
             types[2] == String::class.java &&
             types[3] == String::class.java &&
-            types[4] == String::class.java
+            types[4] == Integer.TYPE
     }
 
     private fun isMomentsShareMethod(method: Method): Boolean {
@@ -259,8 +265,8 @@ private class RemoveShareSourceHooker(
 
     private companion object {
         const val CACHE_PREFS_NAME = "Hchat_remove_share_source_method_cache"
-        const val CACHE_CHAT_METHOD = "chat_send_app_msg_v1"
-        const val CACHE_MOMENTS_METHOD = "moments_share_app_msg_v1"
+        const val CACHE_CHAT_METHOD = "chat_send_app_msg_v2"
+        const val CACHE_MOMENTS_METHOD = "moments_share_app_msg_v2"
         const val DIRECT_CHAT_APP_MSG_CLASS = "com.tencent.mm.pluginsdk.model.app.k0"
         const val DIRECT_MOMENTS_SHARE_CLASS = "com.tencent.mm.plugin.sns.model.y7"
         const val WX_MEDIA_MESSAGE_CLASS = "com.tencent.mm.opensdk.modelmsg.WXMediaMessage"
