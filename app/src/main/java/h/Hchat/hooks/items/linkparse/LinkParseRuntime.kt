@@ -54,6 +54,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     @Volatile private var stopped = false
     @Volatile private var messageWriteHookInstalled = false
     @Volatile private var shareCardInterceptInstalled = false
+    @Volatile private var shareTextBypassInstalled = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var modern: WeChatModernVideoSender? = null
 
@@ -83,8 +84,10 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             }
         }, 0, 30, TimeUnit.MINUTES)
         installShareCardInterceptHook(allowDexKit = false)
+        installShareTextBypassHook(allowDexKit = false)
         DexInstallScheduler.schedule("link_parse_share_card", "链接解析分享拦截") {
             installShareCardInterceptHook(allowDexKit = true)
+            installShareTextBypassHook(allowDexKit = true)
         }
         DexInstallScheduler.schedule("link_parse_message_write", "链接解析消息写入", DexInstallScheduler.Stage.WARMUP) { installMessageWriteHook() }
         val changes = WeChatApis.message().changes()
@@ -677,7 +680,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         val parts = ArrayList<String>(5)
         val mediaObj = KavaReflector.readField(wxMsg, "mediaObject")
         if (mediaObj != null) {
-            for (field in arrayOf("webpageUrl", "videoUrl", "musicUrl")) {
+            for (field in arrayOf("webpageUrl", "videoUrl", "musicUrl", "text")) {
                 (KavaReflector.readField(mediaObj, field) as? String)
                     ?.trim()
                     ?.takeIf(String::isNotEmpty)
@@ -691,6 +694,104 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                 ?.let(parts::add)
         }
         return parts.joinToString(" ")
+    }
+
+    @Synchronized
+    private fun installShareTextBypassHook(allowDexKit: Boolean): Boolean {
+        if (stopped) return false
+        if (shareTextBypassInstalled) return true
+        val shareImgClass = KavaReflector.loadClass(SHARE_IMG_UI_CLASS, context.hostClassLoader())
+            ?: return false
+        val dealWithTextMethod = locateShareDealWithTextMethod(shareImgClass, allowDexKit) ?: return false
+        val oldWayMethod = locateShareOldWayMethod(shareImgClass, allowDexKit) ?: return false
+        return runCatching {
+            HookRegistry.get().hook(dealWithTextMethod, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (stopped || !settings.enabled()) return
+                    val action = param.args?.getOrNull(0) as? String ?: return
+                    if (action != android.content.Intent.ACTION_SEND) return
+                    val activity = param.thisObject as? android.app.Activity ?: return
+                    val intent = activity.intent ?: return
+                    val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
+                    if (text.isBlank()) return
+                    val match = WorkLinkMatcher.find(text) ?: return
+                    if (!settings.enabled(match.platform)) return
+                    runCatching {
+                        oldWayMethod.isAccessible = true
+                        oldWayMethod.invoke(activity, intent)
+                        param.result = null
+                        info("[Hchat:LinkParse] ShareImgUI 跳过外链抓取直走选人页 platform=${match.platform}")
+                    }.onFailure {
+                        HLog.e("[Hchat:LinkParse] ShareImgUI 跳过外链抓取失败", it)
+                    }
+                }
+            })
+            shareTextBypassInstalled = true
+            info("[Hchat:LinkParse] ShareImgUI 外链抓取绕过已安装: ${dealWithTextMethod.name} -> ${oldWayMethod.name}")
+            true
+        }.getOrElse {
+            HLog.e("[Hchat:LinkParse] ShareImgUI 外链抓取绕过安装失败", it)
+            false
+        }
+    }
+
+    private fun locateShareDealWithTextMethod(shareImgClass: Class<*>, allowDexKit: Boolean): Method? {
+        KavaReflector.findMethod(
+            shareImgClass,
+            "S7",
+            String::class.java,
+            android.os.Bundle::class.java
+        )?.takeIf { !Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE }?.let { return it }
+        KavaReflector.declaredMethods(shareImgClass).singleOrNull { m ->
+            !Modifier.isStatic(m.modifiers) &&
+                m.returnType == Void.TYPE &&
+                m.parameterTypes.size == 2 &&
+                m.parameterTypes[0] == String::class.java &&
+                m.parameterTypes[1] == android.os.Bundle::class.java
+        }?.let { return it }
+        if (!allowDexKit) return null
+        return runCatching {
+            context.dexKitBridge().findMethod(
+                FindMethod().apply {
+                    matcher(MethodMatcher().apply {
+                        declaredClass(SHARE_IMG_UI_CLASS, StringMatchType.Equals, false)
+                        usingEqStrings("clicfg_shareext_enable_weixin_share_parse_url_android")
+                    })
+                }
+            ).mapNotNull { runCatching { it.getMethodInstance(context.hostClassLoader()) }.getOrNull() }
+                .firstOrNull {
+                    !Modifier.isStatic(it.modifiers) &&
+                        it.returnType == Void.TYPE &&
+                        it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.parameterTypes[1] == android.os.Bundle::class.java
+                }
+        }.getOrNull()
+    }
+
+    private fun locateShareOldWayMethod(shareImgClass: Class<*>, allowDexKit: Boolean): Method? {
+        KavaReflector.findMethod(
+            shareImgClass,
+            "R7",
+            android.content.Intent::class.java
+        )?.takeIf { !Modifier.isStatic(it.modifiers) && it.returnType == Void.TYPE }?.let { return it }
+        if (!allowDexKit) return null
+        return runCatching {
+            context.dexKitBridge().findMethod(
+                FindMethod().apply {
+                    matcher(MethodMatcher().apply {
+                        declaredClass(SHARE_IMG_UI_CLASS, StringMatchType.Equals, false)
+                        usingEqStrings("dealWithTextByOldWay")
+                    })
+                }
+            ).mapNotNull { runCatching { it.getMethodInstance(context.hostClassLoader()) }.getOrNull() }
+                .firstOrNull {
+                    !Modifier.isStatic(it.modifiers) &&
+                        it.returnType == Void.TYPE &&
+                        it.parameterTypes.size == 1 &&
+                        it.parameterTypes[0] == android.content.Intent::class.java
+                }
+        }.getOrNull()
     }
 
     private fun showToast(text: String) {
@@ -712,6 +813,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         private const val CACHE_MESSAGE_WRITE = "message_write_v1"
         private const val CACHE_SHARE_SEND = "share_send_app_msg_v1"
         private const val DIRECT_SHARE_APP_MSG_CLASS = "com.tencent.mm.pluginsdk.model.app.k0"
+        private const val SHARE_IMG_UI_CLASS = "com.tencent.mm.ui.tools.ShareImgUI"
         private const val WX_MEDIA_MESSAGE_CLASS = "com.tencent.mm.opensdk.modelmsg.WXMediaMessage"
         private const val WRITE_CAPTURE_KEY = "h.Hchat.link_parse.message_write_capture"
         private const val CACHE_DIR = "Hchat_link_parse"
