@@ -93,9 +93,29 @@ internal object WorkImageExtractor {
         }
     }
 
+    fun twitter(body: String, expectedId: String): List<WorkImageSource>? = safely {
+        val root = json.parseToJsonElement(body).obj() ?: return@safely null
+        val tweet = root.obj("tweet") ?: return@safely null
+        if (expectedId.isNotEmpty()) {
+            val id = tweet.str("id").orEmpty()
+            if (id.isNotEmpty() && id != expectedId) return@safely null
+        }
+        val media = tweet.obj("media") ?: return@safely null
+        val photos = media.array("photos")?.takeIf { it.isNotEmpty() }
+            ?: media.array("all")?.filter { it.obj()?.str("type") == "photo" }?.let(::JsonArray)
+            ?: return@safely null
+        val sources = photos.mapNotNull { element ->
+            val url = element.obj()?.str("url")?.takeIf(::allowedTwitterImage) ?: return@mapNotNull null
+            WorkImageSource(listOf(url))
+        }.take(MAX_IMAGES)
+        sources.takeIf { it.isNotEmpty() }
+    }
+
     fun allowedDouyinImage(raw: String): Boolean = allowedImage(raw, "douyinpic.com")
 
     fun allowedXhsImage(raw: String): Boolean = allowedImage(raw, "xhscdn.com")
+
+    fun allowedTwitterImage(raw: String): Boolean = allowedImage(raw, "twimg.com")
 
     fun allowedTiktokImage(raw: String): Boolean =
         allowedImage(raw, "tiktok.com") ||

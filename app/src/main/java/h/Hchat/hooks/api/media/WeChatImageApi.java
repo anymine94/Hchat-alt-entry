@@ -21,6 +21,8 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,6 +56,16 @@ public final class WeChatImageApi {
             new ConcurrentHashMap<>();
     private static final ConcurrentMap<Class<?>, Object> marsCdnManagers =
             new ConcurrentHashMap<>();
+    private volatile boolean batchApiResolved = false;
+    private volatile Class<?> preBuildServiceClass = null;
+    private volatile Method preBuildMethod = null;
+    private volatile Class<?> preBuildParamsClass = null;
+    private volatile Constructor<?> preBuildParamsCtor = null;
+    private volatile Class<?> preBuildItemClass = null;
+    private volatile Constructor<?> preBuildItemCtor = null;
+    private volatile Class<?> vfsFileClass = null;
+    private volatile Constructor<?> vfsFileCtor = null;
+    private volatile Method batchSubmitMethod = null;
 
     public WeChatImageApi(Context hostContext, DexFinder dexFinder, Logger logger) {
         this.hostContext = hostContext;
@@ -101,6 +113,257 @@ public final class WeChatImageApi {
 
     public boolean sendOriginal(String talker, String imagePath) {
         return sendInternal(talker, imagePath, "", true);
+    }
+
+    /**
+     * 微信原生多图批量发送：单张直接走原单图接口，多张走 SendImgPreFeatureService (gc0.w#dk)
+     * 预构建 + ac0.w#ck(wb0.l, tb0.l) 提交管线，避免逐张插入导致的聊天列表连续抖动。
+     */
+    public boolean sendBatchOriginal(String talker, List<String> imagePaths) {
+        if (TextUtils.isEmpty(talker) || imagePaths == null || imagePaths.isEmpty()) {
+            log("原生多图发送失败: talker/imagePaths为空");
+            return false;
+        }
+        if (imagePaths.size() == 1) {
+            return sendOriginal(talker, imagePaths.get(0));
+        }
+        if (!canSendAsyncAppInfo()) {
+            log("原生多图发送不可用: 异步图片发送API未就绪");
+            return false;
+        }
+        for (String path : imagePaths) {
+            if (TextUtils.isEmpty(path) || !new File(path).isFile()) {
+                log("原生多图发送失败: 文件不存在 " + path);
+                return false;
+            }
+        }
+        try {
+            if (!ensureBatchSendApi()) {
+                log("原生多图发送不可用/失败，回退逐张发送: 未定位到 SendImgPreFeatureService 管线");
+                return false;
+            }
+            File preBuildDir = new File(hostContext.getCacheDir(), "Hchat_img_prebuild_" + System.nanoTime());
+            if (!preBuildDir.isDirectory() && !preBuildDir.mkdirs()) {
+                log("原生多图发送失败: 无法创建预构建目录");
+                return false;
+            }
+            Object vfsFolder = vfsFileCtor.getParameterTypes()[0] == File.class
+                    ? KavaReflector.newInstance(vfsFileCtor, preBuildDir)
+                    : KavaReflector.newInstance(vfsFileCtor, preBuildDir.getAbsolutePath());
+            if (vfsFolder == null) {
+                log("原生多图发送失败: VFS目录对象创建失败");
+                return false;
+            }
+            Object preParams = KavaReflector.newInstance(preBuildParamsCtor, vfsFolder);
+            if (preParams == null) {
+                log("原生多图发送失败: preBuildParams创建失败");
+                return false;
+            }
+            if (!populatePreBuildParams(preParams, talker, imagePaths)) {
+                log("原生多图发送失败: preBuildParams字段填充失败");
+                return false;
+            }
+            Object preService = WeChatInternalServices.getService(dexFinder, preBuildServiceClass);
+            if (preService == null) {
+                log("原生多图发送失败: SendImgPreFeatureService实例不可用");
+                return false;
+            }
+            Object rawResults = KavaReflector.invokeOrThrow(preBuildMethod, preService, preParams);
+            if (!(rawResults instanceof List)) {
+                log("原生多图发送失败: 预构建结果非List");
+                return false;
+            }
+            List<?> results = (List<?>) rawResults;
+            if (results.size() != imagePaths.size()) {
+                log("原生多图发送失败: 预构建数量不一致 expected=" + imagePaths.size() + " actual=" + results.size());
+                return false;
+            }
+            Method ck = findBatchSubmitMethod(results.get(0));
+            if (ck == null) {
+                log("原生多图发送失败: 未找到批量提交方法 ac0.w#ck");
+                return false;
+            }
+            Object submitService = WeChatInternalServices.getService(dexFinder, ck.getDeclaringClass());
+            if (!KavaReflector.isStatic(ck) && submitService == null) {
+                log("原生多图发送失败: 图片提交服务实例不可用");
+                return false;
+            }
+            Constructor<?> asyncCtor = findAsyncParamsCtor();
+            if (asyncCtor == null) {
+                log("原生多图发送失败: asyncParams构造函数不可用");
+                return false;
+            }
+            String selfWxId = currentSelfWxId();
+            Object target = KavaReflector.isStatic(ck) ? null : submitService;
+            for (int i = 0; i < results.size(); i++) {
+                Object crossParams = newInstance(dexFinder.sendImageCrossParamsClass);
+                Object params = KavaReflector.newInstance(
+                        asyncCtor,
+                        imagePaths.get(i),
+                        1,
+                        selfWxId,
+                        talker,
+                        crossParams
+                );
+                if (params == null) {
+                    log("原生多图发送失败: asyncParams创建失败 index=" + i);
+                    return false;
+                }
+                KavaReflector.invokeOrThrow(ck, target, params, results.get(i));
+            }
+            return true;
+        } catch (Throwable e) {
+            log("原生多图发送不可用/失败，回退逐张发送: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    private synchronized boolean ensureBatchSendApi() {
+        if (batchApiResolved) {
+            return preBuildServiceClass != null
+                    && preBuildMethod != null
+                    && preBuildParamsClass != null
+                    && preBuildParamsCtor != null
+                    && preBuildItemClass != null
+                    && preBuildItemCtor != null
+                    && vfsFileClass != null
+                    && vfsFileCtor != null;
+        }
+        batchApiResolved = true;
+        Method submit = dexFinder != null ? dexFinder.sendImageAsyncSubmitMethod : null;
+        if (submit == null) return false;
+        ClassLoader loader = submit.getDeclaringClass().getClassLoader();
+        if (loader == null) return false;
+
+        Class<?> serviceClass = KavaReflector.loadClass("gc0.w", loader);
+        if (serviceClass == null) return false;
+        Method buildMethod = null;
+        Class<?> paramsClass = null;
+        Constructor<?> paramsCtor = null;
+        Class<?> vfsClass = null;
+        Constructor<?> vfsCtor = null;
+        for (Method m : KavaReflector.declaredMethods(serviceClass)) {
+            if (Modifier.isStatic(m.getModifiers()) || !Modifier.isPublic(m.getModifiers())) continue;
+            if (m.getReturnType() != ArrayList.class) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length != 1) continue;
+            Constructor<?> candidateCtor = findSingleArgVfsCtor(p[0]);
+            if (candidateCtor == null) continue;
+            if (findListField(p[0]) == null) continue;
+            Class<?> candidateVfs = candidateCtor.getParameterTypes()[0];
+            Constructor<?> candidateVfsCtor = findVfsConstructor(candidateVfs);
+            if (candidateVfsCtor == null) continue;
+            buildMethod = KavaReflector.accessible(m);
+            paramsClass = p[0];
+            paramsCtor = KavaReflector.accessible(candidateCtor);
+            vfsClass = candidateVfs;
+            vfsCtor = KavaReflector.accessible(candidateVfsCtor);
+            break;
+        }
+        if (buildMethod == null || paramsClass == null || paramsCtor == null || vfsClass == null || vfsCtor == null) {
+            return false;
+        }
+        String pkg = paramsClass.getPackage() != null ? paramsClass.getPackage().getName() : "";
+        Class<?> itemClass = !pkg.isEmpty() ? KavaReflector.loadClass(pkg + ".i", loader) : null;
+        if (itemClass == null) return false;
+        Constructor<?> itemCtor = KavaReflector.findConstructor(itemClass, String.class, android.net.Uri.class, Long.class);
+        if (itemCtor == null) return false;
+
+        this.preBuildServiceClass = serviceClass;
+        this.preBuildMethod = buildMethod;
+        this.preBuildParamsClass = paramsClass;
+        this.preBuildParamsCtor = paramsCtor;
+        this.preBuildItemClass = itemClass;
+        this.preBuildItemCtor = KavaReflector.accessible(itemCtor);
+        this.vfsFileClass = vfsClass;
+        this.vfsFileCtor = vfsCtor;
+        return true;
+    }
+
+    private Constructor<?> findSingleArgVfsCtor(Class<?> clazz) {
+        for (Constructor<?> ctor : KavaReflector.declaredConstructors(clazz)) {
+            Class<?>[] p = ctor.getParameterTypes();
+            if (p.length == 1 && p[0].getName().equals("com.tencent.mm.vfs.u6")) {
+                return ctor;
+            }
+        }
+        return null;
+    }
+
+    private Constructor<?> findVfsConstructor(Class<?> vfsClass) {
+        Constructor<?> fileCtor = KavaReflector.findConstructor(vfsClass, File.class);
+        if (fileCtor != null) return fileCtor;
+        return KavaReflector.findConstructor(vfsClass, String.class);
+    }
+
+    private Field findListField(Class<?> clazz) {
+        for (Field f : KavaReflector.declaredFields(clazz)) {
+            if (!KavaReflector.isStatic(f) && List.class.isAssignableFrom(f.getType())) {
+                return KavaReflector.accessible(f);
+            }
+        }
+        return null;
+    }
+
+    private boolean populatePreBuildParams(Object preParams, String talker, List<String> imagePaths) {
+        Class<?> cls = preParams.getClass();
+        // tb0.k fields: b=UUID(non-empty), c=toUser(""), d=scene(4), e=rotate(0), f=compressType(1), g=List<tb0.i>
+        Field toUserField = null;
+        int intCount = 0;
+        Field sceneField = null;
+        Field rotateField = null;
+        Field compressField = null;
+        Field listField = null;
+        for (Field f : KavaReflector.declaredFields(cls)) {
+            if (KavaReflector.isStatic(f)) continue;
+            Class<?> type = f.getType();
+            if (type == String.class && toUserField == null) {
+                Object val = KavaReflector.readField(f, preParams);
+                if (val instanceof String && ((String) val).isEmpty()) {
+                    toUserField = KavaReflector.accessible(f);
+                }
+            } else if (type == int.class) {
+                if (intCount == 0) sceneField = KavaReflector.accessible(f);
+                else if (intCount == 1) rotateField = KavaReflector.accessible(f);
+                else if (intCount == 2) compressField = KavaReflector.accessible(f);
+                intCount++;
+            } else if (listField == null && List.class.isAssignableFrom(type)) {
+                listField = KavaReflector.accessible(f);
+            }
+        }
+        if (toUserField == null || sceneField == null || rotateField == null || compressField == null || listField == null) {
+            return false;
+        }
+        ArrayList<Object> items = new ArrayList<>(imagePaths.size());
+        for (String path : imagePaths) {
+            Object item = KavaReflector.newInstance(preBuildItemCtor, path, null, null);
+            if (item == null) return false;
+            items.add(item);
+        }
+        return KavaReflector.writeField(toUserField, preParams, talker)
+                && KavaReflector.writeField(sceneField, preParams, 4)
+                && KavaReflector.writeField(rotateField, preParams, 0)
+                && KavaReflector.writeField(compressField, preParams, 1)
+                && KavaReflector.writeField(listField, preParams, items);
+    }
+
+    private Method findBatchSubmitMethod(Object sampleResult) {
+        if (sampleResult == null) return null;
+        Method existing = batchSubmitMethod;
+        if (existing != null) return existing;
+        Method submit = dexFinder.sendImageAsyncSubmitMethod;
+        if (submit == null) return null;
+        Class<?> submitClass = submit.getDeclaringClass();
+        Class<?> paramsClass = dexFinder.sendImageAsyncParamsClass;
+        for (Method m : KavaReflector.declaredMethods(submitClass)) {
+            if (Modifier.isStatic(m.getModifiers())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 2 && p[0] == paramsClass && p[1].isInstance(sampleResult)) {
+                batchSubmitMethod = KavaReflector.accessible(m);
+                return batchSubmitMethod;
+            }
+        }
+        return null;
     }
 
     private boolean sendInternal(String talker, String imagePath, String appId, boolean original) {

@@ -63,6 +63,30 @@ internal object WorkVideoExtractor {
         urls.filter { allowedMedia(it, WorkLinkMatcher.Platform.TIKTOK) }.take(MAX_CANDIDATES)
     } ?: emptyList()
 
+    fun twitterCandidates(body: String, expectedId: String): List<String> = safely {
+        val root = json.parseToJsonElement(body).obj() ?: return@safely null
+        val tweet = root.obj("tweet") ?: return@safely null
+        if (expectedId.isNotEmpty()) {
+            val id = tweet.str("id").orEmpty()
+            if (id.isNotEmpty() && id != expectedId) return@safely null
+        }
+        val videos = tweet.obj("media")?.array("videos") ?: return@safely null
+        val urls = LinkedHashSet<String>()
+        for (entry in videos) {
+            val video = entry.obj() ?: continue
+            video.str("url")?.let(urls::add)
+            val mp4Formats = video.array("formats")
+                ?.mapNotNull { it.obj() }
+                ?.filter { it.str("container") == "mp4" && !it.str("url").isNullOrBlank() }
+                ?.sortedByDescending { it.str("bitrate")?.toLongOrNull() ?: 0L }
+                .orEmpty()
+            for (fmt in mp4Formats) {
+                fmt.str("url")?.let(urls::add)
+            }
+        }
+        urls.filter { allowedMedia(it, WorkLinkMatcher.Platform.TWITTER) }.take(MAX_CANDIDATES)
+    } ?: emptyList()
+
     private fun parseUniversalData(html: String): JsonObject? {
         val match = Regex(
             "<script[^>]*id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"[^>]*>(.*?)</script>",
@@ -97,6 +121,7 @@ internal object WorkVideoExtractor {
                 domain("tiktok.com") || domain("tiktokcdn.com") ||
                     domain("tiktokcdn-us.com") || domain("tiktokcdn-eu.com") ||
                     domain("tiktokv.com") || domain("byteoversea.com")
+            WorkLinkMatcher.Platform.TWITTER -> domain("twimg.com")
         }
     }
 

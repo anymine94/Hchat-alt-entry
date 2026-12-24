@@ -391,6 +391,29 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             val imageApi = WeChatApis.media()?.images() ?: run { HLog.e("[Hchat:LinkParse] 图片发送接口不可用"); return }
             if (!imageApi.canSendSilently()) { HLog.e("[Hchat:LinkParse] 图片发送接口未就绪"); return }
 
+            if (images.size > 1) {
+                val trackedList = ArrayList<PendingUpload>(images.size)
+                for (image in images) {
+                    val fileMd5 = md5File(image.file)
+                    val taskId = nextTaskId.incrementAndGet()
+                    fileMd5?.let { registerUpload(talker, UploadKind.IMAGE, it, taskId, enqueuedAt, image.file) }
+                        ?.let(trackedList::add)
+                }
+                val submitStart = SystemClock.elapsedRealtime()
+                val batchAccepted = imageApi.sendBatchOriginal(talker, images.map { it.file.absolutePath })
+                val submitMs = (SystemClock.elapsedRealtime() - submitStart).coerceAtLeast(0L)
+                info(
+                    "[Hchat:LinkParse] timing send_submit media=gallery_batch platform=${match.platform} " +
+                        "images=${images.size} bytes=$totalBytes submit_ms=$submitMs accepted=$batchAccepted"
+                )
+                if (batchAccepted) {
+                    submittedCount = images.size
+                    return
+                }
+                trackedList.forEach(::removeUpload)
+                info("[Hchat:LinkParse] 原生多图发送未就绪，回退逐张发送 platform=${match.platform}")
+            }
+
             for ((index, image) in images.withIndex()) {
                 if (stopped || !settings.allows(match.platform, talker, group, outgoing, atMe)) return
                 val digestStart = SystemClock.elapsedRealtime()

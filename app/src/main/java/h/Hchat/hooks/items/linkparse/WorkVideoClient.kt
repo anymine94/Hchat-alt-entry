@@ -67,6 +67,22 @@ internal class WorkVideoClient(
 
     fun resolve(match: WorkLinkMatcher.Match): WorkResolution? = runCatching {
         val input = match.url.toHttpUrlOrNull() ?: return fail("url")
+        if (match.platform == WorkLinkMatcher.Platform.TWITTER) {
+            val id = WorkLinkRedirectPolicy.workId(input, WorkLinkMatcher.Platform.TWITTER)
+                ?: return fail("twitter_id_invalid")
+            val apiUrl = "https://api.fxtwitter.com/status/$id".toHttpUrlOrNull() ?: return fail("twitter_url")
+            val body = request(apiUrl, USER_AGENT, WorkLinkMatcher.Platform.TWITTER).use { response ->
+                if (response.isSuccessful) readText(response) else {
+                    HLog.e("[Hchat:LinkParse] resolver twitter_api_http=${response.code}")
+                    null
+                }
+            } ?: return fail("twitter_api_body")
+            val images = WorkImageExtractor.twitter(body, id)
+            if (!images.isNullOrEmpty()) return@runCatching WorkResolution.Gallery(images)
+            val videos = WorkVideoExtractor.twitterCandidates(body, id)
+            if (videos.isNotEmpty()) return@runCatching WorkResolution.Video(videos)
+            return fail("twitter_shape")
+        }
         val page = getWorkPage(input, match) ?: return fail("work_page")
         when (match.platform) {
             WorkLinkMatcher.Platform.DOUYIN -> {
@@ -107,6 +123,7 @@ internal class WorkVideoClient(
                         ?: fail("tiktok_shape")
                 }
             }
+            WorkLinkMatcher.Platform.TWITTER -> fail("twitter_unreachable")
         }
     }.onFailure { HLog.e("[Hchat:LinkParse] resolver_exception=${it.javaClass.simpleName}", it) }.getOrNull()
 
@@ -244,12 +261,14 @@ internal class WorkVideoClient(
         if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
         if (!referer.isNullOrBlank()) builder.header("Referer", referer)
         val req = builder.get().build()
-        return if (platform == WorkLinkMatcher.Platform.TIKTOK) {
-            val proxyClient = proxyClientFor(tiktokProxyPortProvider())
+        return if (platform == WorkLinkMatcher.Platform.TIKTOK || platform == WorkLinkMatcher.Platform.TWITTER) {
+            val port = tiktokProxyPortProvider()
+            val proxyClient = proxyClientFor(port)
             if (proxyClient != null) {
                 try {
                     proxyClient.newCall(req).execute()
-                } catch (_: IOException) {
+                } catch (e: IOException) {
+                    HLog.e("[Hchat:LinkParse] proxy 127.0.0.1:$port failed (${e.javaClass.simpleName}: ${e.message}), fallback direct")
                     client.newCall(req).execute()
                 }
             } else {

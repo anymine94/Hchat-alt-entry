@@ -37,5 +37,5 @@ class LinkParseFeature : BaseFeature() {
 }
 
 private class LinkParseSettingsProvider : SimpleFeatureSettingsProvider(
-    LinkParseFeature.ID, "链接解析", "识别抖音、小红书、TikTok 作品链接与分享卡片", FeatureSettingsProvider.CATEGORY_PRACTICAL
+    LinkParseFeature.ID, "链接解析", "识别抖音、小红书、TikTok、X 作品链接与分享卡片", FeatureSettingsProvider.CATEGORY_PRACTICAL
 )

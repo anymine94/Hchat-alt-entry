@@ -5,7 +5,7 @@ import java.util.Locale
 
 /** Recognizes possible work links; short links still require a verified work redirect. */
 internal object WorkLinkMatcher {
-    enum class Platform { DOUYIN, XIAOHONGSHU, TIKTOK }
+    enum class Platform { DOUYIN, XIAOHONGSHU, TIKTOK, TWITTER }
     data class Match(val platform: Platform, val url: String, val requiresRedirect: Boolean)
 
     private val urls = Regex("https?://[^\\s\\u0000-\\u001f<>\\\"'（）【】《》，。；：！？、]+", RegexOption.IGNORE_CASE)
@@ -19,6 +19,7 @@ internal object WorkLinkMatcher {
     private val tiktokShortPath = Regex("^/t/[A-Za-z0-9_-]{3,80}/?$")
     private val tiktokWorkPath = Regex("^/@[^/]+/(?:video|photo)/[1-9][0-9]{15,20}/?$")
     private val tiktokMobilePath = Regex("^/(?:v|video)/[1-9][0-9]{15,20}(?:\\.html)?/?$")
+    private val twitterStatusPath = Regex("^/(?:[A-Za-z0-9_]{1,30}/)?status/[1-9][0-9]{1,22}(?:/(?:photo|video)/[1-9][0-9]*)?/?$")
 
     fun find(text: String): Match? = urls.findAll(normalizeEscapedScheme(text)).firstNotNullOfOrNull { result ->
         val cleaned = result.value
@@ -44,6 +45,13 @@ internal object WorkLinkMatcher {
             host in setOf("vt.tiktok.com", "vm.tiktok.com") && shortCode.matches(path) -> Match(Platform.TIKTOK, normalized, true)
             host in setOf("www.tiktok.com", "tiktok.com") && tiktokShortPath.matches(path) -> Match(Platform.TIKTOK, normalized, true)
             host in setOf("www.tiktok.com", "tiktok.com", "m.tiktok.com") && (tiktokWorkPath.matches(path) || tiktokMobilePath.matches(path)) -> Match(Platform.TIKTOK, normalized, false)
+            host in setOf(
+                "x.com", "www.x.com", "mobile.x.com",
+                "twitter.com", "www.twitter.com", "mobile.twitter.com",
+                "fxtwitter.com", "www.fxtwitter.com",
+                "vxtwitter.com", "www.vxtwitter.com",
+                "fixupx.com", "www.fixupx.com"
+            ) && twitterStatusPath.matches(path) -> Match(Platform.TWITTER, normalized, false)
             else -> null
         }
     }

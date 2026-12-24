@@ -121,9 +121,11 @@ private fun LinkParseMainPage(
                     InsetDivider()
                     SwitchRow(prefs, LinkParseSettings.KEY_TIKTOK, "TikTok", "识别 TikTok 链接与分享卡片并直接下载发送视频", false)
                     InsetDivider()
+                    SwitchRow(prefs, LinkParseSettings.KEY_TWITTER, "X / 推特", "识别 X / Twitter 链接与分享卡片并直接下载发送图片/视频", false)
+                    InsetDivider()
                     NumberInputRow(
-                        "TikTok 本机代理端口",
-                        "通过 127.0.0.1:端口 解析与下载 TikTok（默认 10808，填 0 仅直连）",
+                        "海外本机代理端口 (TikTok / X)",
+                        "通过 127.0.0.1:端口 解析与下载 TikTok / X（v2rayNG 默认 10808，填 0 仅直连）",
                         tiktokProxyPort
                     ) { next ->
                         tiktokProxyPort = next

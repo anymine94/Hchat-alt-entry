@@ -7,6 +7,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import h.Hchat.utils.HLog
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -164,6 +165,7 @@ internal class WorkImageClient(
             WorkLinkMatcher.Platform.DOUYIN -> WorkImageExtractor.allowedDouyinImage(url.toString())
             WorkLinkMatcher.Platform.XIAOHONGSHU -> WorkImageExtractor.allowedXhsImage(url.toString())
             WorkLinkMatcher.Platform.TIKTOK -> WorkImageExtractor.allowedTiktokImage(url.toString())
+            WorkLinkMatcher.Platform.TWITTER -> WorkImageExtractor.allowedTwitterImage(url.toString())
         }
 
     private fun request(url: HttpUrl, platform: WorkLinkMatcher.Platform): Response {
@@ -172,12 +174,14 @@ internal class WorkImageClient(
             .header("Accept", "image/avif,image/webp,image/apng,image/gif,image/png,image/jpeg,*/*")
             .header("Accept-Encoding", "identity")
             .get().build()
-        return if (platform == WorkLinkMatcher.Platform.TIKTOK) {
-            val proxyClient = proxyClientFor(tiktokProxyPortProvider())
+        return if (platform == WorkLinkMatcher.Platform.TIKTOK || platform == WorkLinkMatcher.Platform.TWITTER) {
+            val port = tiktokProxyPortProvider()
+            val proxyClient = proxyClientFor(port)
             if (proxyClient != null) {
                 try {
                     proxyClient.newCall(req).execute()
-                } catch (_: IOException) {
+                } catch (e: IOException) {
+                    HLog.e("[Hchat:LinkParse] proxy 127.0.0.1:$port failed (${e.javaClass.simpleName}: ${e.message}), fallback direct")
                     client.newCall(req).execute()
                 }
             } else {

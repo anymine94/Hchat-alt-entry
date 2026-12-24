@@ -16,6 +16,7 @@ internal class LinkParseSettings(context: Context) {
             WorkLinkMatcher.Platform.DOUYIN -> KEY_DOUYIN
             WorkLinkMatcher.Platform.XIAOHONGSHU -> KEY_XHS
             WorkLinkMatcher.Platform.TIKTOK -> KEY_TIKTOK
+            WorkLinkMatcher.Platform.TWITTER -> KEY_TWITTER
         },
         false
     )
@@ -64,6 +65,7 @@ internal class LinkParseSettings(context: Context) {
         const val KEY_DOUYIN = "douyin"
         const val KEY_XHS = "xiaohongshu"
         const val KEY_TIKTOK = "tiktok"
+        const val KEY_TWITTER = "twitter"
         const val KEY_TIKTOK_PROXY_PORT = "tiktok_proxy_port"
         const val DEFAULT_TIKTOK_PROXY_PORT = 10808
         const val KEY_ALLOWED_TALKERS = "allowed_talkers"
