@@ -717,6 +717,11 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                     val match = WorkLinkMatcher.find(text) ?: return
                     if (!settings.enabled(match.platform)) return
                     runCatching {
+                        if (launchSelectConversationDirectly(shareImgClass, activity, text)) {
+                            param.result = null
+                            info("[Hchat:LinkParse] ShareImgUI 秒开选人页 platform=${match.platform}")
+                            return
+                        }
                         oldWayMethod.isAccessible = true
                         oldWayMethod.invoke(activity, intent)
                         param.result = null
@@ -793,6 +798,65 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                 }
         }.getOrNull()
     }
+
+    private fun launchSelectConversationDirectly(
+        shareImgClass: Class<*>,
+        activity: android.app.Activity,
+        text: String
+    ): Boolean = runCatching {
+        val loader = context.hostClassLoader()
+        val wxTextClass = KavaReflector.loadClass("com.tencent.mm.opensdk.modelmsg.WXTextObject", loader)
+            ?: return false
+        val wxMediaInterface = KavaReflector.loadClass("com.tencent.mm.opensdk.modelmsg.WXMediaMessage\$IMediaObject", loader)
+            ?: return false
+        val wxMediaClass = KavaReflector.loadClass("com.tencent.mm.opensdk.modelmsg.WXMediaMessage", loader)
+            ?: return false
+        val reqClass = KavaReflector.loadClass("com.tencent.mm.opensdk.modelmsg.SendMessageToWX\$Req", loader)
+            ?: return false
+        val selectUiClass = KavaReflector.loadClass("com.tencent.mm.ui.transmit.SelectConversationUI", loader)
+            ?: return false
+        val wrapperUiClass = KavaReflector.loadClass("com.tencent.mm.ui.transmit.SendAppMessageWrapperUI", loader)
+            ?: return false
+
+        val wxTextCtor = KavaReflector.findConstructor(wxTextClass, String::class.java) ?: return false
+        val wxText = KavaReflector.newInstance(wxTextCtor, text) ?: return false
+        val wxMsgCtor = KavaReflector.findConstructor(wxMediaClass, wxMediaInterface) ?: return false
+        val wxMsg = KavaReflector.newInstance(wxMsgCtor, wxText) ?: return false
+        KavaReflector.writeField(wxMsg, "description", text)
+
+        val reqCtor = KavaReflector.findConstructor(reqClass) ?: return false
+        val req = KavaReflector.newInstance(reqCtor) ?: return false
+        KavaReflector.writeField(req, "transaction", null)
+        KavaReflector.writeField(req, "message", wxMsg)
+
+        val toBundle = KavaReflector.findMethod(reqClass, "toBundle", android.os.Bundle::class.java)
+            ?: return false
+        val bundle = android.os.Bundle()
+        toBundle.invoke(req, bundle)
+        bundle.putInt("_mmessage_sdkVersion", 0x26082900)
+        bundle.putString("_mmessage_appPackage", "com.tencent.mm.openapi")
+        bundle.putString("SendAppMessageWrapper_AppId", "wx4310bbd51be7d979")
+
+        val buildIntentMethod = KavaReflector.findMethod(
+            shareImgClass,
+            "a8",
+            android.content.Context::class.java,
+            Class::class.java
+        )
+        val selectIntent = (buildIntentMethod?.invoke(activity, activity, selectUiClass) as? android.content.Intent)
+            ?: android.content.Intent(activity, selectUiClass)
+        val wrapperIntent = (buildIntentMethod?.invoke(activity, activity, wrapperUiClass) as? android.content.Intent)
+            ?: android.content.Intent(activity, wrapperUiClass)
+        wrapperIntent.putExtras(bundle)
+        wrapperIntent.putExtra("animation_pop_in", true)
+        selectIntent.putExtra("Select_Conv_NextStep", wrapperIntent)
+
+        activity.startActivity(selectIntent)
+        activity.finish()
+        true
+    }.onFailure {
+        HLog.e("[Hchat:LinkParse] ShareImgUI 直接跳转选人页失败，回退 R7", it)
+    }.getOrDefault(false)
 
     private fun showToast(text: String) {
         mainHandler.post {
