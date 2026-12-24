@@ -25,6 +25,7 @@ import h.Hchat.hooks.items.fakescancamera.FakeScanCameraFeature
 import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationFeature
 import h.Hchat.hooks.items.floatingshortcut.FloatingShortcutFeature
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitFeature
+import h.Hchat.hooks.items.removesharesource.RemoveShareSourceFeature
 import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
 import h.Hchat.hooks.items.grouplabel.GroupChatLabelFeature
@@ -136,6 +137,7 @@ object FeatureRegistry {
             .register(AutoOriginalImageFeature())
             .register(AutoViewOriginalFeature())
             .register(RemoveForwardLimitFeature())
+            .register(RemoveShareSourceFeature())
             .register(AtAllNotificationBlockFeature())
             .register(CallMediaLimitFeature())
             .register(CallRingtoneBlockFeature())

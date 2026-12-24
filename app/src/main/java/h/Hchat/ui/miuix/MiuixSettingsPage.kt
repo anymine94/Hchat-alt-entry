@@ -273,6 +273,8 @@ import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationFeature
 import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationSettings
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitFeature
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitSettings
+import h.Hchat.hooks.items.removesharesource.RemoveShareSourceFeature
+import h.Hchat.hooks.items.removesharesource.RemoveShareSourceSettings
 import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
 import h.Hchat.hooks.items.gameemoji.GameEmojiSettings
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
@@ -3136,6 +3138,7 @@ internal fun practicalFeatureGroups(
                 AutoOriginalImageFeature.ID,
                 AutoViewOriginalFeature.ID,
                 RemoveForwardLimitFeature.ID,
+                RemoveShareSourceFeature.ID,
                 MessageBlockFeature.ID,
                 QuickMarkReadFeature.ID,
                 MessageDetailsSettingsProvider.FEATURE_ID,
@@ -3874,6 +3877,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
             "自动查看原图", "查看原图", "自动查看原视频", "查看原视频", "聊天图片", "聊天视频", "原画质"
         )
         RemoveForwardLimitFeature.ID -> listOf("移除转发限制", "转发上限", "9个会话", "多选转发", "原生转发")
+        RemoveShareSourceFeature.ID -> listOf("移除分享来源标识", "小红书", "QQ", "分享卡片", "来源标识", "卡片标识", "去尾巴")
         TypingReportBlockFeature.ID -> listOf("拦截正在输入上报", "屏蔽正在输入", "正在输入", "输入状态", "输入上报")
         PatBlockFeature.ID -> listOf("禁止拍一拍", "屏蔽拍一拍", "双击头像", "头像双击")
         MessageDetailsSettingsProvider.FEATURE_ID -> listOf(
@@ -4667,6 +4671,7 @@ internal fun FeatureSettingsPage(
         AutoOriginalImageFeature.ID -> AutoOriginalImageMiuixPage(context, provider, onBack)
         AutoViewOriginalFeature.ID -> AutoViewOriginalMiuixPage(context, provider, onBack)
         RemoveForwardLimitFeature.ID -> RemoveForwardLimitMiuixPage(context, provider, onBack)
+        RemoveShareSourceFeature.ID -> RemoveShareSourceMiuixPage(context, provider, onBack)
         AtAllNotificationBlockFeature.ID -> AtAllNotificationBlockMiuixPage(context, provider, onBack)
         SettingsFeature.ID -> SettingsEntryMiuixPage(context, provider, onBack)
         PluginAgentEntryProvider.ID -> PluginAgentEntryMiuixPage(context, provider, onBack)
@@ -6052,6 +6057,53 @@ internal fun RemoveForwardLimitMiuixPage(
                         "移除转发限制",
                         "允许微信原生转发选择超过 9 个会话；大量目标仍受微信发送能力限制",
                         RemoveForwardLimitSettings.DEFAULT_ENABLE
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RemoveShareSourceMiuixPage(
+    context: Context,
+    provider: FeatureSettingsProvider,
+    onBack: () -> Unit
+) {
+    val sp = remember { HchatStorage.preferences(context, RemoveShareSourceSettings.PREFS_NAME) }
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+
+    PageScaffold(
+        title = provider.title(),
+        largeTitle = provider.title(),
+        scrollBehavior = scrollBehavior,
+        bottomBar = { BottomActionBar("返回", onBack) }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+            state = listState,
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 84.dp
+            )
+        ) {
+            item { SmallTitle(text = "分享卡片") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        sp,
+                        RemoveShareSourceSettings.KEY_ENABLE,
+                        "启用移除分享来源标识",
+                        "分享小红书、QQ、B站等第三方卡片到微信聊天时去除底部来源标识，不影响小程序卡片",
+                        RemoveShareSourceSettings.DEFAULT_ENABLE
+                    )
+                    SwitchRow(
+                        sp,
+                        RemoveShareSourceSettings.KEY_REMOVE_MOMENTS,
+                        "同时移除朋友圈分享来源",
+                        "分享第三方链接或媒体到朋友圈时一并清除来源标识",
+                        RemoveShareSourceSettings.DEFAULT_REMOVE_MOMENTS
                     )
                 }
             }
