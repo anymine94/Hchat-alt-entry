@@ -33,6 +33,13 @@ internal class LinkParseSettings(context: Context) {
         prefs.edit().putString(KEY_ALLOWED_TALKERS, array.toString()).commit()
     }
 
+    fun tiktokProxyPort(): Int =
+        prefs.getInt(KEY_TIKTOK_PROXY_PORT, DEFAULT_TIKTOK_PROXY_PORT).coerceIn(0, 65535)
+
+    fun saveTiktokProxyPort(port: Int) {
+        prefs.edit().putInt(KEY_TIKTOK_PROXY_PORT, port.coerceIn(0, 65535)).apply()
+    }
+
     fun groupAtMeOnly() = prefs.getBoolean(KEY_GROUP_AT_ME_ONLY, false)
 
     fun allows(
@@ -54,6 +61,8 @@ internal class LinkParseSettings(context: Context) {
         const val KEY_DOUYIN = "douyin"
         const val KEY_XHS = "xiaohongshu"
         const val KEY_TIKTOK = "tiktok"
+        const val KEY_TIKTOK_PROXY_PORT = "tiktok_proxy_port"
+        const val DEFAULT_TIKTOK_PROXY_PORT = 10808
         const val KEY_ALLOWED_TALKERS = "allowed_talkers"
         const val KEY_GROUP_AT_ME_ONLY = "group_at_me_only"
     }

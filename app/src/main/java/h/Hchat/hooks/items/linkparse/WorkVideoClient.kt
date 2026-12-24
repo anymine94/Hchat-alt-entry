@@ -25,7 +25,9 @@ internal sealed interface WorkResolution {
 }
 
 /** Isolated anonymous requests: no shared cookie jar, automatic redirects, or third-party parser. */
-internal class WorkVideoClient {
+internal class WorkVideoClient(
+    private val tiktokProxyPortProvider: () -> Int = { LinkParseSettings.DEFAULT_TIKTOK_PROXY_PORT }
+) {
     private val client = OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false)
@@ -35,15 +37,33 @@ internal class WorkVideoClient {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val tiktokProxyClient = OkHttpClient.Builder()
-        .cookieJar(CookieJar.NO_COOKIES)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 10808)))
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
-        .build()
+    @Volatile private var cachedProxyPort = -1
+    @Volatile private var cachedProxyClient: OkHttpClient? = null
+
+    private fun proxyClientFor(port: Int): OkHttpClient? {
+        if (port !in 1..65535) return null
+        val existing = cachedProxyClient
+        if (existing != null && cachedProxyPort == port) return existing
+        return synchronized(this) {
+            if (cachedProxyClient != null && cachedProxyPort == port) {
+                cachedProxyClient
+            } else {
+                OkHttpClient.Builder()
+                    .cookieJar(CookieJar.NO_COOKIES)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(60, TimeUnit.SECONDS)
+                    .build()
+                    .also {
+                        cachedProxyPort = port
+                        cachedProxyClient = it
+                    }
+            }
+        }
+    }
 
     fun resolve(match: WorkLinkMatcher.Match): WorkResolution? = runCatching {
         val input = match.url.toHttpUrlOrNull() ?: return fail("url")
@@ -225,10 +245,15 @@ internal class WorkVideoClient {
         if (!referer.isNullOrBlank()) builder.header("Referer", referer)
         val req = builder.get().build()
         return if (platform == WorkLinkMatcher.Platform.TIKTOK) {
-            try {
+            val proxyClient = proxyClientFor(tiktokProxyPortProvider())
+            if (proxyClient != null) {
+                try {
+                    proxyClient.newCall(req).execute()
+                } catch (_: IOException) {
+                    client.newCall(req).execute()
+                }
+            } else {
                 client.newCall(req).execute()
-            } catch (_: IOException) {
-                tiktokProxyClient.newCall(req).execute()
             }
         } else {
             client.newCall(req).execute()

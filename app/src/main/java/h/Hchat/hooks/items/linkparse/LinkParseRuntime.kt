@@ -33,8 +33,8 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private val settings = LinkParseSettings(host)
     private val claims = MessageClaims(HchatStorage.preferences(host, HISTORY_PREFS))
     private val methodPrefs = DexMethodCache.prefs(host, METHOD_CACHE_PREFS)
-    private val client = WorkVideoClient()
-    private val imageClient = WorkImageClient()
+    private val client = WorkVideoClient { settings.tiktokProxyPort() }
+    private val imageClient = WorkImageClient { settings.tiktokProxyPort() }
     private val pending = HashSet<String>()
     private val pendingUploads = ConcurrentHashMap<String, ConcurrentLinkedDeque<PendingUpload>>()
     private val nextTaskId = AtomicLong(0)

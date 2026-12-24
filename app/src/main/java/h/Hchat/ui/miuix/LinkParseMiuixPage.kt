@@ -79,6 +79,8 @@ private fun LinkParseMainPage(
     onPickTalkers: () -> Unit
 ) {
     val prefs = remember { HchatStorage.preferences(context, LinkParseSettings.PREFS_NAME) }
+    val settings = remember { LinkParseSettings(context) }
+    var tiktokProxyPort by remember { mutableStateOf(settings.tiktokProxyPort().toString()) }
     val scroll = MiuixScrollBehavior()
     PageScaffold(
         title = provider.title(),
@@ -109,7 +111,16 @@ private fun LinkParseMainPage(
                     InsetDivider()
                     SwitchRow(prefs, LinkParseSettings.KEY_XHS, "小红书", "识别公开作品链接", false)
                     InsetDivider()
-                    SwitchRow(prefs, LinkParseSettings.KEY_TIKTOK, "TikTok", "识别 TikTok 链接与分享卡片并直接下载发送视频（支持自动回退本地代理 10808）", false)
+                    SwitchRow(prefs, LinkParseSettings.KEY_TIKTOK, "TikTok", "识别 TikTok 链接与分享卡片并直接下载发送视频", false)
+                    InsetDivider()
+                    NumberInputRow(
+                        "TikTok 本机代理端口",
+                        "通过 127.0.0.1:端口 解析与下载 TikTok（默认 10808，填 0 仅直连）",
+                        tiktokProxyPort
+                    ) { next ->
+                        tiktokProxyPort = next
+                        settings.saveTiktokProxyPort(next.toIntOrNull()?.coerceIn(0, 65535) ?: 0)
+                    }
                     InsetDivider()
                     ActionRow(
                         "允许他人链接解析的聊天",
