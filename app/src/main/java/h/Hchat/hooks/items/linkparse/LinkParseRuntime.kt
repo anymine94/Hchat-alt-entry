@@ -55,6 +55,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     @Volatile private var messageWriteHookInstalled = false
     @Volatile private var shareCardInterceptInstalled = false
     @Volatile private var shareTextBypassInstalled = false
+    @Volatile private var sharePostLoginBypassInstalled = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var modern: WeChatModernVideoSender? = null
 
@@ -699,9 +700,37 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     @Synchronized
     private fun installShareTextBypassHook(allowDexKit: Boolean): Boolean {
         if (stopped) return false
-        if (shareTextBypassInstalled) return true
         val shareImgClass = KavaReflector.loadClass(SHARE_IMG_UI_CLASS, context.hostClassLoader())
             ?: return false
+        if (!sharePostLoginBypassInstalled) {
+            locateSharePostLoginMethod(shareImgClass, allowDexKit)?.let { postLoginMethod ->
+                runCatching {
+                    HookRegistry.get().hook(postLoginMethod, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (stopped || !settings.enabled()) return
+                            val state = param.args?.getOrNull(0) as? Enum<*> ?: return
+                            if (state.ordinal != 0) return
+                            val intent = param.args?.getOrNull(1) as? android.content.Intent ?: return
+                            if (intent.action != android.content.Intent.ACTION_SEND) return
+                            val activity = param.thisObject as? android.app.Activity ?: return
+                            val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
+                            if (text.isBlank()) return
+                            val match = WorkLinkMatcher.find(text) ?: return
+                            if (!settings.enabled(match.platform)) return
+                            if (launchSelectConversationDirectly(shareImgClass, activity, text)) {
+                                param.result = null
+                                info("[Hchat:LinkParse] ShareImgUI#${postLoginMethod.name} 秒开选人页 platform=${match.platform}")
+                            }
+                        }
+                    })
+                    sharePostLoginBypassInstalled = true
+                    info("[Hchat:LinkParse] ShareImgUI postLogin 绕过已安装: ${postLoginMethod.name}")
+                }.onFailure {
+                    HLog.e("[Hchat:LinkParse] ShareImgUI postLogin 绕过安装失败", it)
+                }
+            }
+        }
+        if (shareTextBypassInstalled) return sharePostLoginBypassInstalled
         val dealWithTextMethod = locateShareDealWithTextMethod(shareImgClass, allowDexKit) ?: return false
         val oldWayMethod = locateShareOldWayMethod(shareImgClass, allowDexKit) ?: return false
         return runCatching {
@@ -738,6 +767,42 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             HLog.e("[Hchat:LinkParse] ShareImgUI 外链抓取绕过安装失败", it)
             false
         }
+    }
+
+    private fun locateSharePostLoginMethod(shareImgClass: Class<*>, allowDexKit: Boolean): Method? {
+        KavaReflector.declaredMethods(shareImgClass).firstOrNull { m ->
+            m.name == "J7" &&
+                !Modifier.isStatic(m.modifiers) &&
+                m.returnType == Void.TYPE &&
+                m.parameterTypes.size == 2 &&
+                m.parameterTypes[0].isEnum &&
+                m.parameterTypes[1] == android.content.Intent::class.java
+        }?.let { return it }
+        KavaReflector.declaredMethods(shareImgClass).singleOrNull { m ->
+            !Modifier.isStatic(m.modifiers) &&
+                m.returnType == Void.TYPE &&
+                m.parameterTypes.size == 2 &&
+                m.parameterTypes[0].isEnum &&
+                m.parameterTypes[1] == android.content.Intent::class.java
+        }?.let { return it }
+        if (!allowDexKit) return null
+        return runCatching {
+            context.dexKitBridge().findMethod(
+                FindMethod().apply {
+                    matcher(MethodMatcher().apply {
+                        declaredClass(SHARE_IMG_UI_CLASS, StringMatchType.Equals, false)
+                        usingEqStrings("weixin://dl/business/systemshare/?txt=%s")
+                    })
+                }
+            ).mapNotNull { runCatching { it.getMethodInstance(context.hostClassLoader()) }.getOrNull() }
+                .firstOrNull {
+                    !Modifier.isStatic(it.modifiers) &&
+                        it.returnType == Void.TYPE &&
+                        it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0].isEnum &&
+                        it.parameterTypes[1] == android.content.Intent::class.java
+                }
+        }.getOrNull()
     }
 
     private fun locateShareDealWithTextMethod(shareImgClass: Class<*>, allowDexKit: Boolean): Method? {

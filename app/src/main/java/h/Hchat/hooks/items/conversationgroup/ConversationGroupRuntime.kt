@@ -1454,7 +1454,10 @@ object ConversationGroupRuntime {
             return rootCursor
         }
         val allowedTalkers = rootTalkers + groupedIds
-        val columns = source.columnNames
+        val columns = source.columnNames ?: run {
+            if (source !== rootCursor) runCatching { source.close() }
+            return rootCursor
+        }
         val rows = arrayListOf<Array<Any?>>()
         while (source.moveToNext()) {
             val talker = source.getString(sourceUsernameIndex).orEmpty()
