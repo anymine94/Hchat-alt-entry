@@ -9,6 +9,8 @@ internal class LinkParseSettings(context: Context) {
 
     fun enabled() = prefs.getBoolean(KEY_ENABLE, false)
 
+    fun interceptOriginal() = prefs.getBoolean(KEY_INTERCEPT_ORIGINAL, false)
+
     fun enabled(platform: WorkLinkMatcher.Platform) = prefs.getBoolean(
         when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> KEY_DOUYIN
@@ -58,6 +60,7 @@ internal class LinkParseSettings(context: Context) {
     companion object {
         const val PREFS_NAME = "Hchat_link_parse_config"
         const val KEY_ENABLE = "enable"
+        const val KEY_INTERCEPT_ORIGINAL = "intercept_original"
         const val KEY_DOUYIN = "douyin"
         const val KEY_XHS = "xiaohongshu"
         const val KEY_TIKTOK = "tiktok"

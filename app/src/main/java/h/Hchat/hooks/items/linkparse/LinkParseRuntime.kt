@@ -1,8 +1,11 @@
 package h.Hchat.hooks.items.linkparse
 
 import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.media.WeChatModernVideoSender
 import h.Hchat.hooks.api.message.WeChatMessageChangeApi
@@ -15,8 +18,12 @@ import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.HLog
 import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.preferences.HchatStorage
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.io.File
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
@@ -46,6 +53,8 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     }
     @Volatile private var stopped = false
     @Volatile private var messageWriteHookInstalled = false
+    @Volatile private var shareCardInterceptInstalled = false
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var modern: WeChatModernVideoSender? = null
 
     private data class VideoMetadata(
@@ -73,6 +82,10 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                 cleanupPendingUploads()
             }
         }, 0, 30, TimeUnit.MINUTES)
+        installShareCardInterceptHook(allowDexKit = false)
+        DexInstallScheduler.schedule("link_parse_share_card", "链接解析分享拦截") {
+            installShareCardInterceptHook(allowDexKit = true)
+        }
         DexInstallScheduler.schedule("link_parse_message_write", "链接解析消息写入", DexInstallScheduler.Stage.WARMUP) { installMessageWriteHook() }
         val changes = WeChatApis.message().changes()
         if (changes == null) HLog.e("[Hchat:LinkParse] 数据库监听不可用") else {
@@ -525,6 +538,144 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
+    fun handleSendButton(rawText: String): Boolean {
+        if (stopped || !settings.enabled() || !settings.interceptOriginal()) return false
+        val match = WorkLinkMatcher.find(rawText) ?: return false
+        if (!settings.enabled(match.platform)) return false
+        val talker = WeChatApis.chatPage()?.currentTalker().orEmpty().trim()
+        if (talker.isBlank()) return false
+        showToast("正在解析并发送...")
+        submit(
+            talker = talker,
+            match = match,
+            group = talker.endsWith("@chatroom"),
+            outgoing = true,
+            atMe = false,
+            key = null,
+            expiry = 0L,
+            enqueuedAt = SystemClock.elapsedRealtime()
+        )
+        return true
+    }
+
+    @Synchronized
+    private fun installShareCardInterceptHook(allowDexKit: Boolean): Boolean {
+        if (stopped) return false
+        if (shareCardInterceptInstalled) return true
+        val method = locateDirectShareSendMethod()
+            ?: if (allowDexKit) locateShareSendMethodWithDexKit() else null
+        if (method == null) return false
+        return runCatching {
+            HookRegistry.get().hook(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (stopped || !settings.enabled() || !settings.interceptOriginal()) return
+                    val args = param.args ?: return
+                    val wxMsg = args.getOrNull(0) ?: return
+                    val toUser = (args.getOrNull(3) as? String)?.trim().orEmpty()
+                    if (toUser.isBlank()) return
+                    val candidateText = extractShareCardText(wxMsg)
+                    if (candidateText.isBlank()) return
+                    val match = WorkLinkMatcher.find(candidateText) ?: return
+                    if (!settings.enabled(match.platform)) return
+                    param.result = 0
+                    showToast("正在解析并发送...")
+                    submit(
+                        talker = toUser,
+                        match = match,
+                        group = toUser.endsWith("@chatroom"),
+                        outgoing = true,
+                        atMe = false,
+                        key = null,
+                        expiry = 0L,
+                        enqueuedAt = SystemClock.elapsedRealtime()
+                    )
+                }
+            })
+            shareCardInterceptInstalled = true
+            info("[Hchat:LinkParse] 分享卡片拦截已安装: ${method.declaringClass.name}#${method.name}")
+            true
+        }.getOrElse {
+            HLog.e("[Hchat:LinkParse] 分享卡片拦截安装失败", it)
+            false
+        }
+    }
+
+    private fun locateDirectShareSendMethod(): Method? {
+        val clazz = KavaReflector.loadClass(DIRECT_SHARE_APP_MSG_CLASS, context.hostClassLoader())
+            ?: return null
+        return KavaReflector.declaredMethods(clazz)
+            .filter(::isChatSendAppMsgMethod)
+            .maxByOrNull { it.parameterTypes.size }
+    }
+
+    private fun locateShareSendMethodWithDexKit(): Method? {
+        val runtimeKey = DexMethodCache.runtimeKey(host, context.hostClassLoader())
+        DexMethodCache.load(methodPrefs, runtimeKey, context.hostClassLoader(), CACHE_SHARE_SEND)
+            ?.takeIf(::isChatSendAppMsgMethod)
+            ?.let { return it }
+        val ownerClass = runCatching {
+            context.dexKitBridge().findMethod(
+                FindMethod().apply {
+                    matcher(MethodMatcher().apply {
+                        declaredClass("com.tencent.mm.pluginsdk.model.app.", StringMatchType.Contains, false)
+                        usingEqStrings(
+                            "MicroMsg.AppMsgLogic",
+                            " summerbig new msg inserted to db , local id = "
+                        )
+                    })
+                }
+            ).mapNotNull { data ->
+                runCatching { data.getMethodInstance(context.hostClassLoader()).declaringClass }.getOrNull()
+            }.firstOrNull()
+        }.getOrNull() ?: return null
+        val method = KavaReflector.declaredMethods(ownerClass)
+            .filter(::isChatSendAppMsgMethod)
+            .maxByOrNull { it.parameterTypes.size }
+        if (method != null) {
+            DexMethodCache.save(methodPrefs, runtimeKey, CACHE_SHARE_SEND, method)
+        }
+        return method
+    }
+
+    private fun isChatSendAppMsgMethod(method: Method): Boolean {
+        val types = method.parameterTypes
+        return Modifier.isStatic(method.modifiers) &&
+            !Modifier.isAbstract(method.modifiers) &&
+            method.returnType == Integer.TYPE &&
+            types.size >= 10 &&
+            types[0].name == WX_MEDIA_MESSAGE_CLASS &&
+            types[1] == String::class.java &&
+            types[2] == String::class.java &&
+            types[3] == String::class.java &&
+            types[4] == Integer.TYPE
+    }
+
+    private fun extractShareCardText(wxMsg: Any): String {
+        val parts = ArrayList<String>(5)
+        val mediaObj = KavaReflector.readField(wxMsg, "mediaObject")
+        if (mediaObj != null) {
+            for (field in arrayOf("webpageUrl", "videoUrl", "musicUrl")) {
+                (KavaReflector.readField(mediaObj, field) as? String)
+                    ?.trim()
+                    ?.takeIf(String::isNotEmpty)
+                    ?.let(parts::add)
+            }
+        }
+        for (field in arrayOf("description", "title")) {
+            (KavaReflector.readField(wxMsg, field) as? String)
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+                ?.let(parts::add)
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun showToast(text: String) {
+        mainHandler.post {
+            runCatching { Toast.makeText(host, text, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
     private fun info(message: String) {
         Log.i("Hchat", message)
     }
@@ -536,6 +687,9 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         private const val HISTORY_PREFS = "Hchat_link_parse_history"
         private const val METHOD_CACHE_PREFS = "Hchat_link_parse_method_cache"
         private const val CACHE_MESSAGE_WRITE = "message_write_v1"
+        private const val CACHE_SHARE_SEND = "share_send_app_msg_v1"
+        private const val DIRECT_SHARE_APP_MSG_CLASS = "com.tencent.mm.pluginsdk.model.app.k0"
+        private const val WX_MEDIA_MESSAGE_CLASS = "com.tencent.mm.opensdk.modelmsg.WXMediaMessage"
         private const val WRITE_CAPTURE_KEY = "h.Hchat.link_parse.message_write_capture"
         private const val CACHE_DIR = "Hchat_link_parse"
         private const val CACHE_TTL = 6 * 60 * 60 * 1000L

@@ -107,6 +107,14 @@ private fun LinkParseMainPage(
                         false
                     )
                     InsetDivider()
+                    SwitchRow(
+                        prefs,
+                        LinkParseSettings.KEY_INTERCEPT_ORIGINAL,
+                        "拦截原链接",
+                        "发送链接或第三方分享卡片时不发出原链接，直接下载并发送视频/图集",
+                        false
+                    )
+                    InsetDivider()
                     SwitchRow(prefs, LinkParseSettings.KEY_DOUYIN, "抖音", "识别公开作品链接", false)
                     InsetDivider()
                     SwitchRow(prefs, LinkParseSettings.KEY_XHS, "小红书", "识别公开作品链接", false)
