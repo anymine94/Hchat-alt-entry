@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import h.Hchat.utils.HLog
 import okhttp3.CookieJar
@@ -14,7 +16,11 @@ import okhttp3.Request
 import okhttp3.Response
 
 internal sealed interface WorkResolution {
-    data class Video(val candidates: List<String>) : WorkResolution
+    data class Video(
+        val candidates: List<String>,
+        val cookies: String? = null,
+        val referer: String? = null
+    ) : WorkResolution
     data class Gallery(val images: List<WorkImageSource>) : WorkResolution
 }
 
@@ -24,6 +30,16 @@ internal class WorkVideoClient {
         .cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false)
         .followSslRedirects(false)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val tiktokProxyClient = OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 10808)))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)
@@ -57,6 +73,20 @@ internal class WorkVideoClient {
                 if (videos.isNotEmpty()) WorkResolution.Video(videos)
                 else WorkImageExtractor.xiaohongshu(page.body, id)?.let { WorkResolution.Gallery(it) }
             }
+            WorkLinkMatcher.Platform.TIKTOK -> {
+                val id = page.workId
+                val videos = WorkVideoExtractor.tiktokCandidates(page.body, id)
+                if (videos.isNotEmpty()) {
+                    WorkResolution.Video(
+                        candidates = videos,
+                        cookies = page.cookies.takeIf { it.isNotBlank() },
+                        referer = "https://www.tiktok.com/"
+                    )
+                } else {
+                    WorkImageExtractor.tiktok(page.body, id)?.let { WorkResolution.Gallery(it) }
+                        ?: fail("tiktok_shape")
+                }
+            }
         }
     }.onFailure { HLog.e("[Hchat:LinkParse] resolver_exception=${it.javaClass.simpleName}", it) }.getOrNull()
 
@@ -66,15 +96,22 @@ internal class WorkVideoClient {
     }
 
     /** Caller owns [target]; a failed or incomplete download never leaves it behind. */
-    fun download(mediaUrl: String, platform: WorkLinkMatcher.Platform, target: File): Boolean {
+    fun download(
+        mediaUrl: String,
+        platform: WorkLinkMatcher.Platform,
+        target: File,
+        cookies: String? = null,
+        referer: String? = null
+    ): Boolean {
         val part = File(target.absolutePath + ".part")
         if (target.exists() || part.exists()) return false
         var completed = false
+        val userAgent = if (platform == WorkLinkMatcher.Platform.TIKTOK) DOUYIN_REDIRECT_USER_AGENT else USER_AGENT
         try {
             var url = mediaUrl.toHttpUrlOrNull() ?: return false
             repeat(MAX_REDIRECTS + 1) { hop ->
                 if (!WorkVideoExtractor.allowedMedia(url.toString(), platform)) return false
-                request(url).use { response ->
+                request(url, userAgent, platform, cookies, referer).use { response ->
                     if (response.isRedirect) {
                         if (hop == MAX_REDIRECTS) return false
                         url = response.header("Location")?.let { url.resolve(it) } ?: return false
@@ -118,12 +155,16 @@ internal class WorkVideoClient {
 
     private fun getWorkPage(start: HttpUrl, initialMatch: WorkLinkMatcher.Match): Page? {
         val platform = initialMatch.platform
-        val pageUserAgent = if (platform == WorkLinkMatcher.Platform.DOUYIN && initialMatch.requiresRedirect) {
+        val pageUserAgent = if (
+            platform == WorkLinkMatcher.Platform.TIKTOK ||
+            (platform == WorkLinkMatcher.Platform.DOUYIN && initialMatch.requiresRedirect)
+        ) {
             DOUYIN_REDIRECT_USER_AGENT
         } else USER_AGENT
         var url = start
         var workId = WorkLinkRedirectPolicy.workId(start, platform)
         val visited = HashSet<String>()
+        val cookieMap = LinkedHashMap<String, String>()
         repeat(MAX_REDIRECTS + 1) { hop ->
             if (!visited.add(url.toString())) return pageFailure("redirect_loop")
             if (!WorkLinkRedirectPolicy.allows(url, platform)) return pageFailure("redirect_host_rejected")
@@ -132,7 +173,15 @@ internal class WorkVideoClient {
             val hopId = WorkLinkRedirectPolicy.workId(url, platform)
             if (hopId != null && workId != null && hopId != workId) return pageFailure("work_id_changed")
             if (hopId != null) workId = hopId
-            request(url, pageUserAgent).use { response ->
+            val cookieHeader = cookieMap.values.joinToString("; ").ifBlank { null }
+            request(url, pageUserAgent, platform, cookieHeader).use { response ->
+                response.headers("Set-Cookie").forEach { raw ->
+                    val pair = raw.substringBefore(';').trim()
+                    val name = pair.substringBefore('=').trim()
+                    if (name.isNotEmpty() && pair.contains('=')) {
+                        cookieMap[name] = pair
+                    }
+                }
                 if (response.isRedirect) {
                     if (hop == MAX_REDIRECTS) return pageFailure("redirect_limit")
                     val location = response.header("Location") ?: return pageFailure("redirect_location_missing")
@@ -150,7 +199,7 @@ internal class WorkVideoClient {
                 }
                 if (workId == null) return pageFailure("work_id_missing")
                 val body = readText(response) ?: return pageFailure("body_invalid")
-                return Page(url, body, workId)
+                return Page(url, body, workId, cookieMap.values.joinToString("; "))
             }
         }
         return pageFailure("loop_end")
@@ -161,13 +210,30 @@ internal class WorkVideoClient {
         return null
     }
 
-    private fun request(url: HttpUrl, userAgent: String = USER_AGENT): Response = client.newCall(
-        Request.Builder().url(url)
+    private fun request(
+        url: HttpUrl,
+        userAgent: String = USER_AGENT,
+        platform: WorkLinkMatcher.Platform? = null,
+        cookies: String? = null,
+        referer: String? = null
+    ): Response {
+        val builder = Request.Builder().url(url)
             .header("User-Agent", userAgent)
             .header("Accept", "text/html,application/json,*/*")
             .header("Accept-Encoding", "identity")
-            .get().build()
-    ).execute()
+        if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
+        if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+        val req = builder.get().build()
+        return if (platform == WorkLinkMatcher.Platform.TIKTOK) {
+            try {
+                client.newCall(req).execute()
+            } catch (_: IOException) {
+                tiktokProxyClient.newCall(req).execute()
+            }
+        } else {
+            client.newCall(req).execute()
+        }
+    }
 
     private fun readText(response: Response): String? {
         if (!response.isSuccessful) return null
@@ -186,7 +252,7 @@ internal class WorkVideoClient {
         return output.toString(Charsets.UTF_8.name())
     }
 
-    private data class Page(val url: HttpUrl, val body: String, val workId: String)
+    private data class Page(val url: HttpUrl, val body: String, val workId: String, val cookies: String = "")
 
     companion object {
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36"

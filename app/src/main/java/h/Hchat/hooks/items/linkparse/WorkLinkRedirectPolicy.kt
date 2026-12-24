@@ -6,6 +6,8 @@ import okhttp3.HttpUrl
 internal object WorkLinkRedirectPolicy {
     private val douyinId = Regex("^/(?:share/)?(?:video|note|slides)/([1-9][0-9]{15,19})/?$")
     private val xhsId = Regex("^/(?:explore|discovery/item)/([a-fA-F0-9]{24})/?$")
+    private val tiktokWorkId = Regex("^/@[^/]+/(?:video|photo)/([1-9][0-9]{15,20})/?$")
+    private val tiktokMobileId = Regex("^/(?:v|video)/([1-9][0-9]{15,20})(?:\\.html)?/?$")
 
     fun allows(url: HttpUrl, platform: WorkLinkMatcher.Platform): Boolean {
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
@@ -15,6 +17,7 @@ internal object WorkLinkRedirectPolicy {
         return when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> host in DOUYIN_HOSTS
             WorkLinkMatcher.Platform.XIAOHONGSHU -> host in XHS_HOSTS
+            WorkLinkMatcher.Platform.TIKTOK -> host in TIKTOK_HOSTS
         }
     }
 
@@ -22,12 +25,16 @@ internal object WorkLinkRedirectPolicy {
         val fromPath = when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> douyinId.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
             WorkLinkMatcher.Platform.XIAOHONGSHU -> xhsId.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+            WorkLinkMatcher.Platform.TIKTOK -> tiktokWorkId.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
+                ?: tiktokMobileId.matchEntire(url.encodedPath)?.groupValues?.getOrNull(1)
         }
         val fromQuery = when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> listOf("modal_id", "aweme_id", "item_id")
                 .firstNotNullOfOrNull(url::queryParameter)?.takeIf { it.matches(Regex("[1-9][0-9]{15,19}")) }
             WorkLinkMatcher.Platform.XIAOHONGSHU -> listOf("noteId", "note_id")
                 .firstNotNullOfOrNull(url::queryParameter)?.takeIf { it.matches(Regex("[a-fA-F0-9]{24}")) }
+            WorkLinkMatcher.Platform.TIKTOK -> listOf("item_id", "aweme_id", "video_id")
+                .firstNotNullOfOrNull(url::queryParameter)?.takeIf { it.matches(Regex("[1-9][0-9]{15,20}")) }
         }
         return fromPath ?: fromQuery
     }
@@ -37,5 +44,8 @@ internal object WorkLinkRedirectPolicy {
     )
     private val XHS_HOSTS = setOf(
         "xhslink.com", "www.xhslink.com", "xhslink.cn", "www.xhslink.cn", "xiaohongshu.com", "www.xiaohongshu.com"
+    )
+    private val TIKTOK_HOSTS = setOf(
+        "vt.tiktok.com", "vm.tiktok.com", "www.tiktok.com", "tiktok.com", "m.tiktok.com"
     )
 }

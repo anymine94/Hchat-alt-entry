@@ -5,7 +5,7 @@ import java.util.Locale
 
 /** Recognizes possible work links; short links still require a verified work redirect. */
 internal object WorkLinkMatcher {
-    enum class Platform { DOUYIN, XIAOHONGSHU }
+    enum class Platform { DOUYIN, XIAOHONGSHU, TIKTOK }
     data class Match(val platform: Platform, val url: String, val requiresRedirect: Boolean)
 
     private val urls = Regex("https?://[^\\s\\u0000-\\u001f<>\\\"'（）【】《》，。；：！？、]+", RegexOption.IGNORE_CASE)
@@ -16,6 +16,9 @@ internal object WorkLinkMatcher {
     private val shortCode = Regex("^/[A-Za-z0-9_-]{3,80}/?$")
     private val xhsShort = Regex("^/(?:a|o)/[A-Za-z0-9_-]{3,80}/?$")
     private val xhsWork = Regex("^/(?:explore|discovery/item)/[a-fA-F0-9]{24}/?$")
+    private val tiktokShortPath = Regex("^/t/[A-Za-z0-9_-]{3,80}/?$")
+    private val tiktokWorkPath = Regex("^/@[^/]+/(?:video|photo)/[1-9][0-9]{15,20}/?$")
+    private val tiktokMobilePath = Regex("^/(?:v|video)/[1-9][0-9]{15,20}(?:\\.html)?/?$")
 
     fun find(text: String): Match? = urls.findAll(normalizeEscapedScheme(text)).firstNotNullOfOrNull { result ->
         parse(result.value.trimEnd(*trailingPunctuation.toCharArray()))
@@ -35,6 +38,9 @@ internal object WorkLinkMatcher {
             host in setOf("www.iesdouyin.com", "iesdouyin.com", "m.douyin.com") && douyinShare.matches(path) -> Match(Platform.DOUYIN, normalized, false)
             host in setOf("xhslink.com", "www.xhslink.com", "xhslink.cn", "www.xhslink.cn") && (xhsShort.matches(path) || shortCode.matches(path)) -> Match(Platform.XIAOHONGSHU, normalized, true)
             host in setOf("www.xiaohongshu.com", "xiaohongshu.com") && xhsWork.matches(path) -> Match(Platform.XIAOHONGSHU, normalized, false)
+            host in setOf("vt.tiktok.com", "vm.tiktok.com") && shortCode.matches(path) -> Match(Platform.TIKTOK, normalized, true)
+            host in setOf("www.tiktok.com", "tiktok.com") && tiktokShortPath.matches(path) -> Match(Platform.TIKTOK, normalized, true)
+            host in setOf("www.tiktok.com", "tiktok.com", "m.tiktok.com") && (tiktokWorkPath.matches(path) || tiktokMobilePath.matches(path)) -> Match(Platform.TIKTOK, normalized, false)
             else -> null
         }
     }

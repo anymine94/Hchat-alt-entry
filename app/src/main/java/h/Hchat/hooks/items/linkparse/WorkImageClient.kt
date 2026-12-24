@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -62,6 +64,16 @@ internal class WorkImageClient {
         .callTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val tiktokProxyClient = OkHttpClient.Builder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 10808)))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
     fun download(
         source: WorkImageSource,
         platform: WorkLinkMatcher.Platform,
@@ -85,7 +97,7 @@ internal class WorkImageClient {
         try {
             repeat(MAX_REDIRECTS + 1) { hop ->
                 if (!allowed(url, platform)) return null
-                request(url).use { response ->
+                request(url, platform).use { response ->
                     if (response.isRedirect) {
                         if (hop == MAX_REDIRECTS) return null
                         url = response.header("Location")?.let { url.resolve(it) } ?: return null
@@ -131,15 +143,25 @@ internal class WorkImageClient {
         when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> WorkImageExtractor.allowedDouyinImage(url.toString())
             WorkLinkMatcher.Platform.XIAOHONGSHU -> WorkImageExtractor.allowedXhsImage(url.toString())
+            WorkLinkMatcher.Platform.TIKTOK -> WorkImageExtractor.allowedTiktokImage(url.toString())
         }
 
-    private fun request(url: HttpUrl): Response = client.newCall(
-        Request.Builder().url(url)
+    private fun request(url: HttpUrl, platform: WorkLinkMatcher.Platform): Response {
+        val req = Request.Builder().url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "image/avif,image/webp,image/apng,image/gif,image/png,image/jpeg,*/*")
             .header("Accept-Encoding", "identity")
             .get().build()
-    ).execute()
+        return if (platform == WorkLinkMatcher.Platform.TIKTOK) {
+            try {
+                client.newCall(req).execute()
+            } catch (_: IOException) {
+                tiktokProxyClient.newCall(req).execute()
+            }
+        } else {
+            client.newCall(req).execute()
+        }
+    }
 
     private fun finalFiles(base: File): List<File> = listOf(
         File(base.absolutePath + ".jpg"),

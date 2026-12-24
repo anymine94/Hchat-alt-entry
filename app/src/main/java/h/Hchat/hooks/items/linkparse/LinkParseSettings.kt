@@ -13,6 +13,7 @@ internal class LinkParseSettings(context: Context) {
         when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> KEY_DOUYIN
             WorkLinkMatcher.Platform.XIAOHONGSHU -> KEY_XHS
+            WorkLinkMatcher.Platform.TIKTOK -> KEY_TIKTOK
         },
         false
     )
@@ -52,6 +53,7 @@ internal class LinkParseSettings(context: Context) {
         const val KEY_ENABLE = "enable"
         const val KEY_DOUYIN = "douyin"
         const val KEY_XHS = "xiaohongshu"
+        const val KEY_TIKTOK = "tiktok"
         const val KEY_ALLOWED_TALKERS = "allowed_talkers"
         const val KEY_GROUP_AT_ME_ONLY = "group_at_me_only"
     }

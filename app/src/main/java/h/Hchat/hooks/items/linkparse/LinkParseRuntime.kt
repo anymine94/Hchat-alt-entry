@@ -258,7 +258,10 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             return
         }
         when (resolved) {
-            is WorkResolution.Video -> processVideo(talker, match, group, outgoing, atMe, enqueuedAt, queueWaitMs, resolveMs, resolved.candidates, dir)
+            is WorkResolution.Video -> processVideo(
+                talker, match, group, outgoing, atMe, enqueuedAt, queueWaitMs, resolveMs,
+                resolved.candidates, dir, resolved.cookies, resolved.referer
+            )
             is WorkResolution.Gallery -> processGallery(talker, match, group, outgoing, atMe, enqueuedAt, queueWaitMs, resolveMs, resolved.images, dir)
         }
     }
@@ -273,7 +276,9 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         queueWaitMs: Long,
         resolveMs: Long,
         urls: List<String>,
-        dir: File
+        dir: File,
+        cookies: String? = null,
+        referer: String? = null
     ) {
         val target = File(dir, "video_${System.currentTimeMillis()}_${System.nanoTime()}.mp4")
         var submitted = false
@@ -281,7 +286,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         try {
             val downloadStart = SystemClock.elapsedRealtime()
             for (url in urls) {
-                if (!stopped && client.download(url, match.platform, target)) break
+                if (!stopped && client.download(url, match.platform, target, cookies, referer)) break
             }
             val downloadMs = (SystemClock.elapsedRealtime() - downloadStart).coerceAtLeast(0L)
             if (!target.isFile) {

@@ -109,6 +109,8 @@ private fun LinkParseMainPage(
                     InsetDivider()
                     SwitchRow(prefs, LinkParseSettings.KEY_XHS, "小红书", "识别公开作品链接", false)
                     InsetDivider()
+                    SwitchRow(prefs, LinkParseSettings.KEY_TIKTOK, "TikTok", "识别 TikTok 链接与分享卡片并直接下载发送视频（支持自动回退本地代理 10808）", false)
+                    InsetDivider()
                     ActionRow(
                         "允许他人链接解析的聊天",
                         if (allowedTalkers.isEmpty()) "未选择" else "已选 ${allowedTalkers.size} 个聊天",

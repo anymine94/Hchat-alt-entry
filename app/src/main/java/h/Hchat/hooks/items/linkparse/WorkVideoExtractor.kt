@@ -39,6 +39,40 @@ internal object WorkVideoExtractor {
         streams.mapNotNull { it.obj()?.str("masterUrl")?.let(::secureXhsMedia) }.distinct().take(MAX_CANDIDATES)
     } ?: emptyList()
 
+    fun tiktok(html: String, expectedId: String): String? = tiktokCandidates(html, expectedId).firstOrNull()
+
+    fun tiktokCandidates(html: String, expectedId: String): List<String> = safely {
+        if (html.length > MAX_PAGE_CHARS) return@safely null
+        val root = parseUniversalData(html) ?: return@safely null
+        val item = root.obj("__DEFAULT_SCOPE__")
+            ?.obj("webapp.video-detail")
+            ?.obj("itemInfo")
+            ?.obj("itemStruct")
+            ?: return@safely null
+        val itemId = item.str("id").orEmpty()
+        if (expectedId.isNotEmpty() && itemId != expectedId) return@safely null
+        val video = item.obj("video") ?: return@safely null
+        val urls = LinkedHashSet<String>()
+        video.str("playAddr")?.let(urls::add)
+        video.str("downloadAddr")?.let(urls::add)
+        video.array("bitrateInfo")?.forEach { info ->
+            info.obj()?.obj("PlayAddr")?.array("UrlList")?.forEach { entry ->
+                entry.prim()?.contentOrNull?.let(urls::add)
+            }
+        }
+        urls.filter { allowedMedia(it, WorkLinkMatcher.Platform.TIKTOK) }.take(MAX_CANDIDATES)
+    } ?: emptyList()
+
+    private fun parseUniversalData(html: String): JsonObject? {
+        val match = Regex(
+            "<script[^>]*id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"[^>]*>(.*?)</script>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(html) ?: return null
+        val raw = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return json.parseToJsonElement(raw).obj()
+    }
+
     private fun secureXhsMedia(raw: String): String? {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
@@ -59,6 +93,10 @@ internal object WorkVideoExtractor {
         return when (platform) {
             WorkLinkMatcher.Platform.DOUYIN -> domain("douyinvod.com") || host == "www.douyin.com"
             WorkLinkMatcher.Platform.XIAOHONGSHU -> domain("xhscdn.com")
+            WorkLinkMatcher.Platform.TIKTOK ->
+                domain("tiktok.com") || domain("tiktokcdn.com") ||
+                    domain("tiktokcdn-us.com") || domain("tiktokcdn-eu.com") ||
+                    domain("tiktokv.com") || domain("byteoversea.com")
         }
     }
 

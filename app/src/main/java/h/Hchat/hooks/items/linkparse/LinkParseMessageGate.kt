@@ -26,6 +26,8 @@ internal object LinkParseMessageGate {
         val content = message.bodyContent()
         val acceptable = when {
             message.isText() -> content.length <= MAX_TEXT
+            // 第三方 App 分享的网页链接卡片（appmsg subtype=5）。
+            message.isApp() && message.appMsgType() == 5 -> content.length <= MAX_TEXT
             // 合并转发的链接藏在 recorditem 的子 appmsg XML 里，正文本身不是纯文本。
             isMergedForward(message) -> content.length <= MAX_MERGED_TEXT
             else -> false

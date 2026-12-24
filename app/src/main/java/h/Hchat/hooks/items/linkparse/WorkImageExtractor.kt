@@ -63,9 +63,47 @@ internal object WorkImageExtractor {
         }
     }
 
+    fun tiktok(html: String, expectedId: String): List<WorkImageSource>? = safely {
+        if (html.length > MAX_PAGE_CHARS) return@safely null
+        val match = Regex(
+            "<script[^>]*id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"[^>]*>(.*?)</script>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(html) ?: return@safely null
+        val raw = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (raw.isEmpty()) return@safely null
+        val root = json.parseToJsonElement(raw).obj() ?: return@safely null
+        val item = root.obj("__DEFAULT_SCOPE__")
+            ?.obj("webapp.video-detail")
+            ?.obj("itemInfo")
+            ?.obj("itemStruct")
+            ?: return@safely null
+        val itemId = item.str("id").orEmpty()
+        if (expectedId.isNotEmpty() && itemId != expectedId) return@safely null
+        val images = item.obj("imagePost")?.array("images") ?: return@safely null
+        if (images.isEmpty() || images.size > MAX_IMAGES) return@safely null
+        images.map { element ->
+            val urlList = element.obj()?.obj("imageURL")?.array("urlList") ?: return@safely null
+            val safeCandidates = urlList
+                .mapNotNull { it.prim()?.contentOrNull }
+                .filter(::allowedTiktokImage)
+                .distinct()
+                .take(MAX_CANDIDATES_PER_IMAGE)
+            if (safeCandidates.isEmpty()) return@safely null
+            WorkImageSource(safeCandidates)
+        }
+    }
+
     fun allowedDouyinImage(raw: String): Boolean = allowedImage(raw, "douyinpic.com")
 
     fun allowedXhsImage(raw: String): Boolean = allowedImage(raw, "xhscdn.com")
+
+    fun allowedTiktokImage(raw: String): Boolean =
+        allowedImage(raw, "tiktok.com") ||
+            allowedImage(raw, "tiktokcdn.com") ||
+            allowedImage(raw, "tiktokcdn-us.com") ||
+            allowedImage(raw, "tiktokcdn-eu.com") ||
+            allowedImage(raw, "tiktokv.com") ||
+            allowedImage(raw, "byteoversea.com")
 
     private fun allowedImage(raw: String, domain: String): Boolean {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
