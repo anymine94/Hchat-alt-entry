@@ -1,6 +1,6 @@
 # Hchat 脚本插件接口
 
-本文档给插件作者使用。Hchat 脚本插件采用 WA 风格，脚本文件是 BeanShell 写法，文件名固定为 `main.java`。解释器仅使用 BeanShell-Rust，模块不附带 Java BeanShell 引擎，也不在 Rust 加载失败时回退；失败会报告原始错误。插件 API 的 Java/Kotlin 桥接对象仍由模块提供，这些对象不是另一套解释器。少量接口会比 WA 多返回 `boolean`；脚本不接收返回值时仍可直接调用。
+本文档给插件作者使用。Hchat 脚本插件采用 WA 风格，脚本文件是 BeanShell 写法，文件名固定为 `main.java`。少量接口会比 WA 多返回 `boolean`；脚本不接收返回值时仍可直接调用。
 
 插件 Agent 只能把本文档、内置开发指南及当前运行时/工具结果明确确认的内容当作事实。能力、可用性或限制没有明确依据时，必须说明未知或需要运行时验证，不得猜测。
 
@@ -110,9 +110,8 @@ process=main
 | `Method` | `java.lang.reflect.Method` | Java 反射方法。 |
 | `Constructor` | `java.lang.reflect.Constructor` | Java 反射构造函数。 |
 | `Member` | `java.lang.reflect.Member` | 反射成员基类。 |
-| `XposedBridge` | `de.robv.android.xposed.XposedBridge` | Xposed 原生接口。 |
-| `XposedHelpers` | `de.robv.android.xposed.XposedHelpers` | Xposed 辅助接口。 |
-| `XC_MethodHook` | `de.robv.android.xposed.XC_MethodHook` | Xposed Hook 回调类。 |
+| `XposedInterface` | `io.github.libxposed.api.XposedInterface` | Hook 接口类型，脚本不获得框架实例。 |
+| `MethodHook` | `h.Hchat.hooks.core.MethodHook` | Hchat Hook 封装，回调参数为 `MethodHook.MethodHookParam`。 |
 | `WeChatApis` | `h.Hchat.hooks.api.core.WeChatApis` | Hchat 内部微信 API 入口，进阶用法。普通插件优先使用本文档里的 WA 风格函数。 |
 | `KavaReflector` | `h.Hchat.utils.KavaReflector` | Hchat 反射封装，进阶用法。 |
 | `DexKitBridge` | `org.luckypray.dexkit.DexKitBridge` | DexKit 原始桥接类，进阶用法。 |
@@ -135,8 +134,8 @@ process=main
 | `dexKitBridge` | DexKit 原始桥接对象。 |
 | `dexFinder` | Hchat DexFinder 实例。 |
 | `dexBridgeHolder` | DexKit 持有器。 |
-| `XposedBridgeClass` / `XposedHelpersClass` / `XC_MethodHookClass` | 对应 Xposed 类对象。 |
-| `WeChatApisClass` / `KavaReflectorClass` | 对应 Hchat 内部类对象。 |
+| `XposedInterfaceClass` / `MethodHookClass` / `KavaReflectorClass` | 分别是 `XposedInterface`、`MethodHook`、`KavaReflector` 的 `Class` 对象，不是实例。 |
+| `WeChatApisClass` | `WeChatApis` 的类对象。 |
 | `DexKitBridgeClass` / `DexFinderClass` / `DexBridgeHolderClass` | 对应 DexKit 相关类对象。 |
 | `FieldClass` / `MethodClass` / `ConstructorClass` | 对应 Java 反射类对象。 |
 | `ScriptAudioBridgeClass` / `SilkCodecClass` / `AacCodecClass` / `ConversionClass` | 对应音频桥和编解码类对象。 |
@@ -145,6 +144,7 @@ process=main
 注意事项：
 
 - 只要上表已经列出，就不要再手动导入，避免 WA 旧插件迁移时因为类名或包名不同导致加载失败。
+- 旧插件可沿用下文列出的 Xposed 类名和回调。新插件优先使用全局 Hook 和反射函数。
 - Hchat 已兼容 `me.hd.wauxv.data.bean.info.FriendInfo` 和 `me.hd.wauxv.data.bean.info.GroupInfo`。旧 WA 插件如果强转这两个类型，`getFriendList()` 和 `getGroupList()` 可以直接使用。
 - Hchat 已内置 `com.alibaba.fastjson2:fastjson2`，旧插件可以继续使用 `JSON`、`JSONObject`、`JSONArray`、`JSONPath` 等 fastjson2 写法。
 - 脚本里自定义 `class Foo { ... }` 且没有显式构造函数时，Hchat 会自动补一个空构造，兼容 `new Foo()` 这类旧 WA 插件写法。
@@ -831,8 +831,7 @@ void onLoad() {
         return;
     }
     hookBefore(method, new Consumer() {
-        public void accept(Object value) {
-            XC_MethodHook.MethodHookParam param = (XC_MethodHook.MethodHookParam) value;
+        public void accept(Object param) {
             // 只处理已逆向确认的参数和返回值。
         }
     });
@@ -1714,8 +1713,6 @@ void downloadFinderMedia(Object finderFeedOrMessage, int mediaIndex, String save
 - `compileSnapshot(String path)` 当前会在源脚本旁边生成同名 `.bshs` 快照文件，例如 `main.java.bshs`。
 - `evalSnapshot(String path)` / `evalSnapshot(InputStream inputStream)` / `evalSnapshot(byte[] data)` 只执行 `.bshs` 加密快照；快照使用模块内置兼容 AES 密钥，可在不同插件目录间加载。
 - `compileSnapshot` / `evalSnapshot` 可以在脚本顶层代码和 `onLoad()` 中调用，不要求插件先完成加载登记。
-- 新快照保存 Rust 解析后的 AST 并使用 AES-GCM 加密认证，不以明文源码副本代替快照；错误密钥或篡改数据会在执行前拒绝。旧 Java BeanShell 生成的 `.bshs` 不兼容，需要使用原始脚本重新调用 `compileSnapshot`，模块不会转入 Java 执行。输入流重载不会关闭调用方传入的流。
-- `__hchat_interpreter` 暴露 Rust 适配对象的 `eval/set/get/unset/source/addClassLoader/compileSnapshot/evalSnapshot` 方法，不再是 `bsh.Interpreter`；直接依赖 `bsh.*` 内部类型或旧 `nameSpace` 的插件需要修改。
 - 如果 `main.java` 只是入口包装，真正的回调定义在 `eval(String code)`、`evalSnapshot()` 或 `loadJava()` 加载的文件里，模块会在执行后刷新并识别这些回调；入口顶层异步加载时也会在插件登记后补充扫描，避免回调因加载时序丢失。
 - 如果加载进来的方法不是标准回调名，可以在顶层用 `useCallback(...)` 或 `useOnHandleMsg(...)` 这类别名接口绑定。
 - `loadJava` 支持绝对路径；相对路径从当前插件目录开始找。
@@ -1980,7 +1977,15 @@ startTransform(7, pluginDir + "/a.mp3", cacheDir + "/a.aac", 44100, new java.uti
 | `hookBefore(Member member, Consumer callback)` | 前置 Hook。目标方法执行前调用 `callback`。 |
 | `hookAfter(Member member, Consumer callback)` | 后置 Hook。目标方法执行后调用 `callback`。 |
 | `hookReplace(Member member, Function callback)` | 替换 Hook。使用 `callback` 的返回值作为原方法返回值。 |
-| `unhook(Object handle)` | 取消某个 Hook。 |
+| `hookBefore(Member member, int priority, Consumer callback)` | 按指定优先级注册前置回调。 |
+| `hookAfter(Member member, int priority, Consumer callback)` | 按指定优先级注册后置回调。 |
+| `hookReplace(Member member, int priority, Function callback)` | 按指定优先级注册替换回调。 |
+| `hookIntercept(Member member, Function callback)` | 拦截一次方法或构造器调用，返回单个句柄。 |
+| `hookAllMethods(Class owner, String name, Function callback)` | 拦截本类声明的所有同名非抽象方法，返回句柄集合 `Set`。 |
+| `hookAllConstructors(Class owner, Function callback)` | 拦截本类声明的全部构造器，返回句柄集合 `Set`。 |
+| `invokeOrigin(Member member, Object receiver, Object[] args)` | 通过 API 102 的 `ORIGIN` 调用原始方法。静态方法和构造器传 `null` 作为接收者。构造器返回新实例。 |
+| `deoptimize(Member member)` | 对指定方法或构造器请求取消编译优化，返回框架的布尔结果。 |
+| `unhook(Object handle)` | 解除本插件的单个句柄或整组句柄。 |
 
 参数说明：
 
@@ -1988,10 +1993,17 @@ startTransform(7, pluginDir + "/a.mp3", cacheDir + "/a.aac", 44100, new java.uti
 | --- | --- |
 | `className` | 完整类名，例如 `com.tencent.mm.ui.LauncherUI`。 |
 | `member` | `Method` 或 `Constructor`。 |
-| `callback` | 回调对象。Hook 参数运行时实际对象是 `XC_MethodHook.MethodHookParam`。脚本加载前会把 `MethodHookParam` 类型声明兼容为 `Object`，运行时回调参数仍是原始 `XC_MethodHook.MethodHookParam`。 |
-| `handle` | `hookBefore/hookAfter/hookReplace` 返回的 Hook 句柄。 |
+| `callback` | 前置和后置回调用 `Consumer.accept(Object param)`；替换回调用 `Function.apply(Object param)` 并返回替代结果。三者收到的 `param` 都是 `MethodHook.MethodHookParam`，无需强转。 |
+| `handle` | `hookBefore`、`hookAfter`、`hookReplace` 在 BeanShell 中的返回类型仍为 `Object`，实际句柄为 `XposedInterface.HookHandle`。手动释放时调用 `unhook(handle)`。 |
 
-通过这些接口注册的 Hook 会在插件关闭、重载或加载失败时自动清理，并同步从模块全局 Hook 注册表释放句柄。插件自行保存的句柄、对象以及直接调用 Xposed API 注册的 Hook 仍需插件自行管理。
+`param` 提供以下字段和方法：
+
+- `method`、`thisObject`、`args`：目标成员、调用对象和参数数组。
+- `getResult()`、`setResult(value)` 读取或设置结果。`getResultOrThrowable()` 在有异常时抛出原异常，其余情况返回结果。
+- `hasThrowable()`、`getThrowable()` / `setThrowable(error)`：判断是否有异常、读取或设置异常。
+- `getObjectExtra(key)` / `setObjectExtra(key, value)`：按键读取或设置本次调用的附加数据。
+
+通过这些接口注册的 Hook 会在插件关闭、重载或加载失败时自动清理，并同步从模块全局 Hook 注册表释放句柄。插件自行保存的引用仍需自行清理。
 
 示例：
 
@@ -1999,14 +2011,42 @@ startTransform(7, pluginDir + "/a.mp3", cacheDir + "/a.aac", 44100, new java.uti
 Class clazz = findClass("com.tencent.mm.ui.LauncherUI");
 Method method = clazz.getDeclaredMethod("onResume", new Class[0]);
 
-Object handle = hookAfter(method, new java.util.function.Consumer() {
+Object handle = hookAfter(method, new Consumer() {
     public void accept(Object param) {
-        log("onResume");
+        log(param.method.getName());
     }
 });
 
-unhook(handle);
+void onUnload() {
+    if (handle != null) {
+        unhook(handle);
+        handle = null;
+    }
+}
 ```
+
+### API 102 链式回调
+
+`hookIntercept`、`hookAllMethods` 和 `hookAllConstructors` 支持在最后一个回调参数前传入 `int priority`。省略时使用 `XposedInterface.PRIORITY_DEFAULT`。优先级越高越早进入，后置逻辑按相反顺序退出。批量注册中途失败会撤销本次已经安装的句柄。
+
+`Function.apply(Object chain)` 收到当前线程的 `XposedInterface.Chain`。用 `getExecutable()`、`getThisObject()` 和 `getArgs()` 读成员、接收者与只读参数列表。直接返回值可提前结束调用。继续执行时调用一次 `chain.proceed()`，改参时传入新的 `Object[]`。仅在回调期间使用该对象，下游抛错时直接传播，避免重试造成重复调用。
+
+```java
+Object handle = hookIntercept(method, 80, new Function() {
+    public Object apply(Object chain) throws Throwable {
+        log(chain.getExecutable().getName());
+        return chain.proceed();
+    }
+});
+```
+
+### 旧版 Xposed 脚本兼容范围
+
+兼容的 BeanShell 脚本可以继续使用 `de.robv.android.xposed` 包中的 `XposedBridge`、`XposedHelpers`、`XC_MethodHook` 和 `XC_MethodReplacement`。四个简名和对应的 `XposedBridgeClass`、`XposedHelpersClass`、`XC_MethodHookClass`、`XC_MethodReplacementClass` 已注入。兼容在当前解释器内生效，覆盖主脚本、`loadJava`、`eval` 和同一解释器执行的脚本快照。插件源文件保留原文。依赖旧框架二进制链接的 DEX、JAR、原生库或通过 `Class.forName` 查找旧框架的代码仍需适配。
+
+- `XposedBridge` 支持 `hookMethod`、`hookAllMethods`、`hookAllConstructors`、`unhookMethod`、`invokeOriginalMethod`、`deoptimizeMethod` 和 `log`。注册返回 `XC_MethodHook.Unhook` 或其集合，单个句柄支持 `getHookedMethod()`、`getCallback()` 和 `unhook()`。
+- `XC_MethodHook` 支持带可选优先级的匿名回调、`beforeHookedMethod` 和 `afterHookedMethod`。`MethodHookParam` 与 `XC_MethodHook.MethodHookParam` 映射到模块回调参数，可直接强转。前后置共用一次调用的附加数据。`XC_MethodReplacement` 支持匿名 `replaceHookedMethod`、`returnConstant` 和 `DO_NOTHING`。
+- `XposedHelpers` 支持 `findClass`、`findMethodExact`、`findConstructorExact`、`findField` 及相应的 `IfExists` 形式，支持 `findAndHookMethod`、`findAndHookConstructor`、`callMethod`、`callStaticMethod` 和 `newInstance`。字段读写支持实例和静态的对象字段与八种基本类型，例如 `getObjectField`、`setIntField` 和 `getStaticBooleanField`。
 
 ## DexKit
 

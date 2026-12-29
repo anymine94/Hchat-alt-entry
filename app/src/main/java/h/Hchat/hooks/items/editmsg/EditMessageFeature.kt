@@ -1,12 +1,12 @@
 package h.Hchat.hooks.items.editmsg
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.message.SingleMessageMenuLocator
@@ -532,7 +532,10 @@ private class EditMessageHooker(
     private val logger: (String, Throwable?) -> Unit
 ) {
     private val hookedMethods = Collections.newSetFromMap(ConcurrentHashMap<Method, Boolean>())
-    private data class MenuMessageBinding(val msgId: Long, val nativeMessage: Any)
+    private class MenuMessageBinding(val msgId: Long, nativeMessage: Any) {
+        private val nativeMessageRef = java.lang.ref.WeakReference(nativeMessage)
+        val nativeMessage: Any? get() = nativeMessageRef.get()
+    }
 
     private val messagesByMenuItem = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuMessageBinding>())
     private val messagesByMenuGroup = ConcurrentHashMap<Int, MenuMessageBinding>()
@@ -565,7 +568,7 @@ private class EditMessageHooker(
     }
 
     private fun hookChatMethod(method: Method, menuCreate: Boolean): Boolean {
-        return hookMethod(method, object : XC_MethodHook() {
+        return hookMethod(method, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (menuCreate) addEditMenu(param)
             }
@@ -576,7 +579,7 @@ private class EditMessageHooker(
         })
     }
 
-    private fun hookMethod(method: Method, callback: XC_MethodHook): Boolean {
+    private fun hookMethod(method: Method, callback: MethodHook): Boolean {
         if (!isHookableMethod(method)) return false
         if (!hookedMethods.add(method)) return true
         return try {
@@ -589,7 +592,7 @@ private class EditMessageHooker(
         }
     }
 
-    private fun addEditMenu(param: XC_MethodHook.MethodHookParam) {
+    private fun addEditMenu(param: MethodHook.MethodHookParam) {
         clearMenuMessageBinding()
         if (!EditMessageRepository.isEnabled(context.hostContext())) return
         val args = param.args ?: return
@@ -616,7 +619,7 @@ private class EditMessageHooker(
         }
     }
 
-    private fun handleEditClick(param: XC_MethodHook.MethodHookParam) {
+    private fun handleEditClick(param: MethodHook.MethodHookParam) {
         if (!EditMessageRepository.isEnabled(context.hostContext())) return
         val args = param.args ?: return
         val menuItem = findMenuItem(args) ?: return

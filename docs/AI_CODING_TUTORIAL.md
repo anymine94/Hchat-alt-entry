@@ -1,6 +1,6 @@
 # Hchat AI Coding 完整教程
 
-这是一份给新贡献者的实践教程，目标是让没有 Android、Xposed、DexKit 或 GitHub 经验的人，也能用手机 Termux、Codex 和 DexClub MCP 参与 Hchat 的功能修复与开发。
+这是一份给新贡献者的实践教程，目标是让没有 Android、Xposed、DexKit 或 GitHub 经验的人，也能用手机 Termux、Codex、dexsql 和 DexClub MCP 参与 Hchat 的功能修复与开发。
 
 本教程对应的公开仓库是：
 
@@ -21,17 +21,16 @@ https://github.com/ljh520134/Hchat-alt-entry
 - [三、安装手机 Codex](#三安装手机-codex)
 - [四、获取 Hchat 源码](#四获取-hchat-源码)
 - [五、第一次使用 Codex](#五第一次使用-codex)
-- [六、配置 DexClub MCP](#六配置-dexclub-mcp)
-- [七、用 DexClub 逆向微信](#七用-dexclub-逆向微信)
-- [八、修复 Bug 和新增功能](#八修复-bug-和新增功能)
-- [九、开发脚本插件](#九开发脚本插件)
-- [十、编译与 R8](#十编译与-r8)
-- [十一、GitHub Actions 构建](#十一github-actions-构建)
-- [十二、Git 分支、提交和 PR](#十二git-分支提交和-pr)
-- [十三、测试清单](#十三测试清单)
-- [十四、常见问题](#十四常见问题)
-- [十五、可直接复制的提示词](#十五可直接复制的提示词)
-- [十六、最常用命令速查](#十六最常用命令速查)
+- [六、使用 dexsql 和 DexClub 逆向微信](#六使用-dexsql-和-dexclub-逆向微信)
+- [七、修复 Bug 和新增功能](#七修复-bug-和新增功能)
+- [八、开发脚本插件](#八开发脚本插件)
+- [九、编译与 R8](#九编译与-r8)
+- [十、GitHub Actions 构建](#十github-actions-构建)
+- [十一、Git 分支、提交和 PR](#十一git-分支提交和-pr)
+- [十二、测试清单](#十二测试清单)
+- [十三、常见问题](#十三常见问题)
+- [十四、可直接复制的提示词](#十四可直接复制的提示词)
+- [十五、最常用命令速查](#十五最常用命令速查)
 
 ## 一、准备工作
 
@@ -99,7 +98,8 @@ Git 分支、提交、PR、审查和安全要求已经合并到本教程后半�
 ```text
 Termux  = 手机上运行 Linux 命令的终端
 Codex   = 在项目目录里读代码、改代码的 AI
-DexClub = 给 Codex 使用的微信 APK 逆向工具
+dexsql  = 优先使用的微信 APK DEX/SQL 查询工具
+DexClub = 补充检查及交叉验证用的微信 APK 逆向 MCP
 ```
 
 `DioNanos/codex-termux` 是适配 Android/Termux 的 Codex 项目，不是另一个 Termux 应用，也不需要先克隆它的源码。项目说明：
@@ -112,6 +112,7 @@ https://github.com/DioNanos/codex-termux
 
 - 带 `sh` 的代码块：复制到 Termux 输入；
 - 带 `text` 的代码块：进入 Codex 后作为消息发送；
+- dexsql 的查询入口按当前安装版本的帮助信息或已注册工具说明使用；不要猜命令参数。
 - `open_target_session`、`find_methods` 等：是 DexClub 工具名，不是在 Termux 输入的命令，而是让 Codex 代为调用。
 
 ### 2. 安装 Termux 并打开存储权限
@@ -132,7 +133,7 @@ ls "$HOME/storage/shared/Download"
 
 能看到目录（即使 `Download` 为空）就表示存储权限成功。`$HOME/storage/shared` 通常对应手机文件管理器中的 `/storage/emulated/0`。
 
-现在先不要设置 APK 路径。APK 要到配置 DexClub 时才使用，而且必须换成你自己手机上的真实路径。
+现在先不要设置 APK 路径。需要逆向时再设置，并使用你自己手机上的真实路径。
 
 ### 3. 安装必要工具
 
@@ -420,7 +421,7 @@ codex -C "$PWD" -s workspace-write -a on-request
 先不要修改文件，也不要构建。读取 AGENTS.md、相关功能文档、git status 和目标源码。
 我的问题是：<具体描述>
 环境是：微信 <版本和 versionCode>，Android <版本>，ABI <arm64-v8a；仅支持 64 位微信>，模块 <版本>，R8/无 R8，微信主体/分身。
-请说明真实调用链、当前实现、需要用 DexClub 确认的类/方法/字段、拟修改文件、兼容风险和验证步骤。没有逆向证据时不要猜混淆名称。
+请说明真实调用链、当前实现、需要用 dexsql 优先确认的类/方法/字段、拟修改文件、兼容风险和验证步骤。dexsql 无法覆盖的部分再用 DexClub 补查。没有逆向证据时不要猜混淆名称。
 ```
 
 这样做的目的是确认问题属于哪一层：设置 UI、模块 Hook、微信原生回调、数据库观察、DexKit 定位、R8 混淆，还是脚本插件运行时。层次判断错了，改得越多越容易引入新问题。
@@ -431,7 +432,7 @@ codex -C "$PWD" -s workspace-write -a on-request
 
 ```text
 按刚才确认的范围动手。只修改与这个问题直接相关的文件，保留我已有修改。
-先实现最小修复，不要顺手重构无关功能。涉及微信内部结构的入口必须来自 DexClub 或现有可靠缓存证据，并考虑支持的微信版本。
+先实现最小修复，不要顺手重构无关功能。涉及微信内部结构的入口必须来自 dexsql、必要时的 DexClub 补充结果或现有可靠缓存证据，并考虑支持的微信版本。
 完成后执行 git diff --check、适合本改动的静态检查或单元测试，不要擅自构建 APK、提交或推送。
 最后总结：改了什么、为什么、验证了什么、哪些版本没有验证、还剩什么风险。
 ```
@@ -479,13 +480,21 @@ git diff -- app/src/main/java app/src/main/assets docs
 
 下载命令应由你确认后再执行。AI 不应擅自把 APK、日志、微信数据库或外部脚本写进源码仓库。
 
-## 六、配置 DexClub MCP
+## 六、使用 dexsql 和 DexClub 逆向微信
 
-DexClub 用于分析微信 APK 的 Manifest、资源、DEX、类、方法和调用关系。Hchat 的规则要求：不确定微信内部结构时先逆向；多版本任务要使用相同锚点横向比较。
+### 1. 逆向工具优先级
 
-### 1. 准备 DexClub
+调查微信 APK 时先使用环境中已安装的 dexsql。先确认它当前提供的命令、参数和可查询的 APK，再用最小查询围绕可验证锚点定位 DEX 类、方法、字段或调用关系。不要凭印象编造 dexsql 子命令或 SQL 表结构；以本机 `--help`、工具描述和实际查询结果为准。记录目标 APK 路径、微信版本、versionCode、查询条件及关键结果，避免把不同 APK 的结果混在一起。
 
-DexClub MCP 不是 Hchat 源码的一部分，需要使用项目维护者或可信发布渠道提供的 Android ARM64 版本。不要从不明网盘下载二进制，也不要把 DexClub 的二进制和缓存提交到 Hchat。下面假设已解压到：
+当 dexsql 不支持所需检查、无法读取目标 APK，或需要补足调用关系、资源/Manifest、Java/Smali 细节时，再使用 DexClub。重要结论可用另一工具交叉验证。两种工具结果冲突时，先确认 APK 身份和版本，再用更具体的反编译片段或实际结构核实，不要直接据名称推断。
+
+开始源码修改前，证据至少应能对应到目标版本和实际方法/字段语义。多版本兼容任务对每个可用 APK 使用相同锚点横向比较，并明确列出没有 APK 或没有验证的版本。
+
+### 2. 准备 DexClub（补充工具）
+
+DexClub 用于补充分析微信 APK 的 Manifest、资源、DEX、类、方法和调用关系。它不是 Hchat 源码的一部分，需要使用项目维护者或可信发布渠道提供的 Android ARM64 版本。不要从不明网盘下载二进制，也不要把 DexClub 的二进制和缓存提交到 Hchat。
+
+下面假设已解压到：
 
 ```text
 $HOME/dexclub-mcp-android-arm64
@@ -517,7 +526,7 @@ chmod +x ./mcp
 
 如果你拿到的是其他目录，替换后续命令中的路径即可。不要把 DexClub 二进制或其缓存文件提交到 Hchat 仓库。
 
-### 2. 启动 MCP 服务
+### 3. 启动 MCP 服务
 
 建议把 Termux 分成两个或三个窗口。窗口 A 只运行 DexClub，窗口 B/C 运行 Codex 和项目；窗口 A 在整个逆向过程中都不能关闭。先在窗口 A 执行：
 
@@ -565,7 +574,7 @@ codex mcp --help
 
 不要因为资源列表为空就认定服务不可用。DexClub 没有打开目标时，目标会话为空是正常的；应先确认 MCP 服务能连接，再打开 APK。
 
-### 3. 让 Codex 使用 DexClub
+### 4. 让 Codex 使用 DexClub
 
 窗口 B 或窗口 C 中，把 APK 放到 Termux 可读取的位置，自行设置绝对路径并确认文件存在。APK 的目录和文件名完全由用户自己决定，教程不会指定固定路径：
 
@@ -579,34 +588,29 @@ test -f "$WECHAT_APK" && ls -lh "$WECHAT_APK"
 然后告诉 Codex：
 
 ```text
-使用 DexClub MCP 打开我在 WECHAT_APK 中设置的绝对路径 APK。
-先调用 open_target_session，再确认 session_id。不要猜类名，不要修改源码。
+先用 dexsql 检查 WECHAT_APK 指向的 APK，按实际可用的查询入口确认版本和目标结构。若该问题需要 dexsql 未提供的能力，再使用 DexClub MCP 打开同一个 APK。不要猜类名，不要修改源码。
 ```
 
 打开目标后，继续要求：
 
 ```text
-先列出当前 DexClub target session，确认工作区和 ClassLoader。
-围绕 <功能/日志字符串/资源名> 使用字符串、资源或 Manifest 锚点查找候选。
-先 brief 输出候选，再 inspect_method；只有确认候选后才导出少量 Java 或 Smali。
+先围绕 <功能/日志字符串/资源名> 查询候选，保留 APK 版本和查询条件。若使用 DexClub，先列出 target session 并确认 APK，再用字符串、资源或 Manifest 锚点查找候选；先 brief 输出候选，再 inspect_method，确认后才导出少量 Java 或 Smali。
 ```
 
 成功打开目标后，Codex 应先返回一个 `session_id`。这个编号代表当前 APK 的 DexClub 分析会话，不是微信账号，也不是 Codex 会话。后续 `manifest`、`find_methods`、`inspect_method` 和 `export_*` 都要继续使用同一个 `session_id`；换了 APK 就重新 `open_target_session`，不要混用旧会话。
 
 如果 Codex 说找不到 `open_target_session` 或没有 DexClub 工具，先在窗口 B 执行 `codex mcp list`，再重新启动 Codex。MCP 工具名不是 Termux 命令，不能在 `$` 提示符后直接输入；它们由 Codex 在连接成功后调用。
 
-## 七、用 DexClub 逆向微信
-
-### 1. 正确的调查顺序
+### 5. 正确的调查顺序
 
 一个可靠的逆向任务通常按下面顺序进行：
 
 1. 确认 APK、微信版本、versionCode、架构和是否为热更新包。
-2. `open_target_session` 打开目标，记录 `session_id`。
+2. 使用 dexsql 打开或选择目标 APK（按当前工具接口），记录目标版本和 APK 身份；需要补充能力时再用 `open_target_session` 记录 DexClub 的 `session_id`。
 3. 从用户日志、界面文字、资源名、异常类或协议字段中提取字符串锚点。
-4. 使用 `find_classes_using_strings`、`find_methods_using_strings` 或资源搜索缩小候选。
-5. 使用 `inspect_method` 查看字段、调用者、被调用者、字符串和注解。
-6. 确认候选后再使用 `export_method_java` 或 `export_method_smali` 读取最小必要片段。
+4. 先用 dexsql 的查询能力缩小候选；需要时使用 DexClub 的 `find_classes_using_strings`、`find_methods_using_strings` 或资源搜索补充。
+5. 检查候选的方法体、字段和调用关系，确认实际语义。
+6. 只有需要更多上下文时，才导出最小必要的 Java 或 Smali 片段。
 7. 将逆向证据和版本写入调查记录或 PR 描述，然后才修改 Hook。
 
 不要一开始导出整包或整类。输出太大不但浪费上下文，也更容易把无关的同名方法误认为目标。
@@ -616,10 +620,10 @@ test -f "$WECHAT_APK" && ls -lh "$WECHAT_APK"
 - 把相对路径或只含文件名的 APK 传给逆向工具；
 - 把一个微信版本的混淆 descriptor 直接复制到另一个版本；
 - 只凭类名相似就 Hook 第一个方法；
-- 在已配置 DexClub 时用 Shell 反编译结果替代 MCP 证据；
+- 未确认 APK 身份和版本就混用 dexsql、DexClub 或 Shell 反编译结果；
 - 因为当前目标列表为空就认定 DexClub 不可用。
 
-### 2. 多微信版本横向验证
+### 6. 多微信版本横向验证
 
 当前项目规则建议尽量覆盖：
 
@@ -663,7 +667,7 @@ export WECHAT_APK_8077="/你的路径/微信8077.apk"
 
 共享 `DexKitBridge` 必须通过统一串行调度器使用。普通 DexKit 任务统一交给调度器；只有确实必须抢在微信 UI 构建前安装的 Hook，才可以使用已确认的早期入口。不要在功能内部新增 `Thread.sleep`、裸线程抢跑或多套 `installWithRetry`。
 
-## 八、修复 Bug 和新增功能
+## 七、修复 Bug 和新增功能
 
 ### 1. 把问题写成可复现案例
 
@@ -766,7 +770,7 @@ Hchat 使用现有的设置 UI 和 Hook 生命周期。新增 UI 时：
 
 先做一条最小可用路径，确认日志和测试通过，再增加批量操作、动画、兼容兜底等扩展。批量发送、转发、删除、数据库更新不能在主线程同步遍历大量目标，也不能把数百个目标一次交给微信 Activity。
 
-## 九、开发脚本插件
+## 八、开发脚本插件
 
 ### 1. 先读公开接口
 
@@ -798,7 +802,7 @@ app/src/main/assets/script_plugin_agent_guide.md
 先只读检查脚本插件运行时和 docs/SCRIPT_PLUGIN_API.md。
 我要修复插件“<名称>”的 <回调/发送/下载> 问题。
 请确认回调的权威来源、消息类型、发送方向、消息 ID、去重位置和 R8 影响。
-先不要修改；如果需要微信内部类或方法，使用 DexClub 给出证据。
+先不要修改；如果需要微信内部类或方法，优先用 dexsql 给出证据，必要时用 DexClub 补充。
 确认后只改插件运行时和该插件需要的文档，不要改无关功能。
 ```
 
@@ -822,7 +826,7 @@ app/src/main/assets/script_plugin_agent_guide.md
 - 每套 Agent 模型配置单独保存。聊天、测试连接、上下文压缩、获取模型列表都使用它；不影响 Codex、MCP 或脚本自己的 HTTP 请求。`Host`、`Content-Type` 等客户端管理的请求头不允许配置。
 - 配置自定义请求头时不会自动跟随重定向，请直接填写最终 HTTPS 地址，避免把鉴权值发给跳转目标。勿公开分享含密钥的请求头。
 
-## 十、编译与 R8
+## 九、编译与 R8
 
 ### 1. 只做编译检查
 
@@ -917,7 +921,7 @@ git worktree remove ../Hchat-alt-entry-no-r8
 
 如果 worktree 中有你自己的文件，先检查状态再处理，不要强制删除。无 R8 包用于定位功能问题，不代表可以省略正式 R8 测试。
 
-## 十一、GitHub Actions 构建
+## 十、GitHub Actions 构建
 
 ### 1. 登录 GitHub CLI
 
@@ -1039,7 +1043,7 @@ gh run view <运行编号> \
 - R8 后功能没有回调：保存产物，按 [R8 失效排查](#5-r8-失效时的正确排查) 对比 DEX 和日志；
 - 超时或被杀：检查 runner 日志，不要在源码中盲目增加重试。
 
-## 十二、Git 分支、提交和 PR
+## 十一、Git 分支、提交和 PR
 
 ### 1. 创建功能分支
 
@@ -1188,7 +1192,7 @@ git push --force-with-lease
 
 只对自己的功能分支使用 `--force-with-lease`，不要强推 `alt-entry`。发生冲突先保存补丁，逐个解决后运行 `git diff --check` 和相关检查。
 
-## 十三、测试清单
+## 十二、测试清单
 
 ### 1. 源码和文档检查
 
@@ -1237,23 +1241,23 @@ UI 功能：冷启动、热切换、页面进退、尺寸变化、深色模式�
 
 R8 功能：同一提交的无 R8/R8 包、同一微信版本、同一设置、同一操作顺序和同一日志采集方式。
 
-## 十四、常见问题
+## 十三、常见问题
 
 ### 1. Codex 命令不存在
 
 检查 Node、npm 和全局安装路径：`node --version`、`npm --version`、`npm prefix -g`、`which codex`。重新打开 Termux 后仍然找不到时，执行 `codex --help` 对照当前发行版 README，确认 npm 全局 bin 在 `PATH` 中。不要同时安装多个来源的 Codex，再凭命令名猜实际运行的是哪个版本。
 
-### 2. DexClub MCP 没有工具或目标
+### 2. 逆向工具没有结果或目标
 
 依次检查：
 
-1. `./mcp` 是否可执行；
-2. 服务是否仍在运行；
-3. Codex 配置的地址是否是 `http://127.0.0.1:8787/mcp`；
+1. APK 绝对路径是否存在，当前目标是否选中正确；
+2. dexsql 当前版本的帮助信息和工具说明是否支持该查询；
+3. 需要 DexClub 时，服务是否仍在运行且地址配置正确；
 4. `codex mcp list` 是否能看到 `dexclub`；
-5. 是否已经调用 `open_target_session` 打开绝对路径 APK。
+5. 是否已通过 `open_target_session` 打开同一份 APK。
 
-目标会话列表为空，只说明当前没有打开 APK，不代表 MCP 不可用。服务启动在一个 Termux 窗口，Codex 在另一个窗口时，两个窗口都必须保持在同一台设备上。
+DexClub 目标会话列表为空，只说明当前没有打开 APK，不代表 MCP 不可用。服务启动在一个 Termux 窗口，Codex 在另一个窗口时，两个窗口都必须保持在同一台设备上。
 
 ### 3. DexKit 命中但功能仍然无效
 
@@ -1287,7 +1291,7 @@ R8 功能：同一提交的无 R8/R8 包、同一微信版本、同一设置、�
 
 不要在公开 Issue、PR、群聊或 AI 对话中发布 API key、SSH 私钥、签名证书、服务器密码、微信数据库、聊天内容、账号 Cookie 或其它可直接利用的账号信息。发现泄露时先撤销或轮换凭据，再通过维护者提供的私下渠道报告；仅删除当前文件不代表 Git 历史已经清除。
 
-## 十五、可直接复制的提示词
+## 十四、可直接复制的提示词
 
 ### 1. 调查日志问题
 
@@ -1295,7 +1299,7 @@ R8 功能：同一提交的无 R8/R8 包、同一微信版本、同一设置、�
 先不要修改文件和构建。读取 AGENTS.md、相关功能文档和 git status。
 根据下面日志定位 Hchat 的第一处调用，并说明它属于注册、DexKit、Hook、回调、解析、分发还是 UI 层：
 <粘贴日志>
-请列出需要确认的微信内部类/方法/字段，使用 DexClub 对指定 APK 做证据调查。
+请列出需要确认的微信内部类/方法/字段，优先用 dexsql 对指定 APK 做证据调查；dexsql 无法覆盖的部分再用 DexClub 补充。
 输出调用链、候选证据、风险和验证计划；没有证据不要猜名称。
 ```
 
@@ -1337,7 +1341,7 @@ R8 功能：同一提交的无 R8/R8 包、同一微信版本、同一设置、�
 每个问题给出文件和行号、影响、复现条件和修复建议；没有问题时说明测试缺口。
 ```
 
-## 十六、最常用命令速查
+## 十五、最常用命令速查
 
 ```sh
 # 项目状态
@@ -1347,7 +1351,9 @@ git diff --check
 # 启动 Codex
 codex -C "$PWD" --sandbox workspace-write --ask-for-approval on-request
 
-# 启动 DexClub
+# dexsql 查询方式以当前安装版本的帮助信息或工具说明为准
+
+# 启动 DexClub（需要补充逆向能力时）
 cd "$HOME/dexclub-mcp-android-arm64/bin"
 DEXCLUB_MCP_PORT=8787 ./mcp
 

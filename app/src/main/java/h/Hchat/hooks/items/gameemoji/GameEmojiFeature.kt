@@ -1,9 +1,7 @@
 package h.Hchat.hooks.items.gameemoji
 
-import android.app.Activity
 import android.os.Handler
 import android.os.Looper
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
@@ -12,6 +10,7 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
 import h.Hchat.utils.KavaReflector
+import io.github.libxposed.api.XposedInterface.Chain
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
@@ -57,62 +56,91 @@ private class GameEmojiRuntime(
     private val logger: (String, Throwable?) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val replaying = ThreadLocal<Boolean>()
+    private val sendingEmoji = ThreadLocal<Any>()
     private val dialogShowing = AtomicBoolean(false)
+    private val installed = mutableSetOf<Method>()
     private var emojiFields: Map<String, Field> = emptyMap()
-
-    @Volatile private var installed = false
+    private var resultSizes: Map<String, Int> = emptyMap()
 
     @Synchronized
     fun install(): Boolean {
-        if (installed) return true
-        val method = context.dexFinder().emojiSendMethod ?: return false
-        if (!isEmojiSendMethod(method)) return false
-        val fields = resolveEmojiFields(method.parameterTypes[1]) ?: return false
-        emojiFields = fields
-        return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (replaying.get() == true) return
-                    val emojiInfo = param.args?.getOrNull(1) ?: return
-                    val gameType = detectGameType(emojiInfo) ?: return
-                    when {
-                        GameEmojiSettings.pickBeforeSendEnabled(context.hostContext()) -> {
-                            interceptForChoice(method, param, gameType)
-                        }
-                        GameEmojiSettings.fixedResultEnabled(context.hostContext()) -> {
-                            val result = configuredResult(gameType)
-                            if (!applyResult(emojiInfo, gameType, result)) {
-                                logger("改写游戏表情结果失败", null)
-                            }
-                        }
-                    }
+        val finder = context.dexFinder()
+        val legacy = finder.emojiSendMethod?.takeIf(::isEmojiSendMethod) ?: return false
+        if (emojiFields.isEmpty()) {
+            emojiFields = resolveEmojiFields(legacy.parameterTypes[1]) ?: return false
+            resultSizes = (DICE_RESULTS + RPS_RESULTS).associate { it.md5 to resourceSize(it) }
+        }
+        val upload = findChatUpload(finder.emojiManagerSendMethod, legacy)
+        val targets = listOfNotNull(upload, legacy)
+        for (method in targets) {
+            if (method in installed) continue
+            try {
+                HookRegistry.get().intercept(method, "${GameEmojiFeature.ID}.send") { chain ->
+                    interceptSend(method, chain)
                 }
-            })
-            installed = true
-            true
-        }.getOrElse {
-            emojiFields = emptyMap()
-            logger("游戏表情发送 Hook 安装失败", it)
-            false
+                installed.add(method)
+            } catch (error: Throwable) {
+                logger("游戏表情 Hook 安装失败，微信=${WeChatApis.config()?.wechatVersionName()}，目标=$method", error)
+            }
+        }
+        return installed.containsAll(targets)
+    }
+
+    private fun findChatUpload(managerSend: Method?, legacy: Method): Method? {
+        val owner = managerSend?.declaringClass ?: return null
+        val types = legacy.parameterTypes
+        if (types.size != 6 || types[3] != managerSend.parameterTypes.getOrNull(3)) return null
+        val methods = KavaReflector.declaredMethods(owner).filterNot {
+            KavaReflector.isStatic(it) || KavaReflector.isAbstract(it)
+        }
+        // 8.0.80/81 的 trySendEmojiTask 与旧发送器同参，聊天分流入口省略 MsgIdTalker。
+        val hasTask = methods.any {
+            it.returnType == Boolean::class.javaPrimitiveType && it.parameterTypes.contentEquals(types)
+        }
+        if (!hasTask) return null
+        val uploadTypes = arrayOf(types[0], types[1], types[2], types[4], types[5])
+        return methods.singleOrNull {
+            it.returnType == Void.TYPE && it.parameterTypes.contentEquals(uploadTypes)
+        }
+    }
+
+    private fun interceptSend(method: Method, chain: Chain): Any? {
+        val emojiInfo = chain.getArg(1) ?: return chain.proceed()
+        if (sendingEmoji.get() === emojiInfo) return chain.proceed()
+        val gameType = detectGameType(emojiInfo) ?: return chain.proceed()
+        val host = context.hostContext()
+        if (GameEmojiSettings.pickBeforeSendEnabled(host)) {
+            if (interceptForChoice(method, chain, gameType)) return null
+        } else if (GameEmojiSettings.fixedResultEnabled(host)) {
+            if (!applyResult(emojiInfo, gameType, configuredResult(gameType))) {
+                logger("改写游戏表情结果失败", null)
+            }
+        }
+        return withSendingEmoji(emojiInfo) { chain.proceed() }
+    }
+
+    // 分流回退与弹窗重放都可能再次进入发送 Hook，只跳过同一次发送的对象。
+    private inline fun <T> withSendingEmoji(emojiInfo: Any, send: () -> T): T {
+        val previous = sendingEmoji.get()
+        sendingEmoji.set(emojiInfo)
+        return try {
+            send()
+        } finally {
+            if (previous == null) sendingEmoji.remove() else sendingEmoji.set(previous)
         }
     }
 
     private fun interceptForChoice(
         method: Method,
-        param: XC_MethodHook.MethodHookParam,
+        chain: Chain,
         gameType: GameType
-    ) {
-        val activity = (WeChatApis.currentActivity()?.currentActivity() as? Activity)
+    ): Boolean {
+        val activity = WeChatApis.currentActivity()?.currentActivity()
             ?.takeUnless { it.isFinishing || it.isDestroyed }
-            ?: return
-        if (!dialogShowing.compareAndSet(false, true)) {
-            param.result = null
-            return
-        }
-        val pending = PendingSend(method, param.thisObject, param.args.copyOf(), gameType)
-        param.result = null
-        mainHandler.post {
+            ?: return false
+        if (!dialogShowing.compareAndSet(false, true)) return true
+        val pending = PendingSend(method, chain.thisObject, chain.args.toTypedArray(), gameType)
+        val posted = mainHandler.post {
             if (activity.isFinishing || activity.isDestroyed) {
                 dialogShowing.set(false)
                 replay(pending, null)
@@ -134,6 +162,8 @@ private class GameEmojiRuntime(
                 replay(pending, null)
             }
         }
+        if (!posted) dialogShowing.set(false)
+        return posted
     }
 
     private fun replay(pending: PendingSend, selected: GameResult?) {
@@ -142,13 +172,12 @@ private class GameEmojiRuntime(
             logger("应用所选游戏表情结果失败", null)
             return
         }
-        replaying.set(true)
         try {
-            KavaReflector.invokeOrThrow(pending.method, pending.receiver, *pending.args)
+            withSendingEmoji(emojiInfo) {
+                KavaReflector.invokeOrThrow(pending.method, pending.receiver, *pending.args)
+            }
         } catch (e: Throwable) {
             logger("重新发送游戏表情失败", e)
-        } finally {
-            replaying.remove()
         }
     }
 
@@ -161,14 +190,15 @@ private class GameEmojiRuntime(
     }
 
     private fun detectGameType(emojiInfo: Any): GameType? {
-        val name = readString(emojiInfo, FIELD_NAME)
-        val content = readString(emojiInfo, FIELD_CONTENT)
+        val name = readString(emojiInfo, FIELD_NAME).lowercase()
+        val content = readString(emojiInfo, FIELD_CONTENT).trimStart()
         val md5 = readString(emojiInfo, FIELD_MD5)
         return when {
-            name.startsWith("dice", ignoreCase = true) ||
-                content.contains("type=\"2\"") || DICE_MD5.contains(md5) -> GameType.DICE
-            name.startsWith("jsb", ignoreCase = true) ||
-                content.contains("type=\"1\"") || RPS_MD5.contains(md5) -> GameType.RPS
+            md5 in DICE_MD5 || name in DICE_NAMES -> GameType.DICE
+            md5 in RPS_MD5 || name in RPS_NAMES -> GameType.RPS
+            !content.startsWith("<gameext ") -> null
+            content.contains("type=\"2\"") -> GameType.DICE
+            content.contains("type=\"1\"") -> GameType.RPS
             else -> null
         }
     }
@@ -178,14 +208,14 @@ private class GameEmojiRuntime(
         val contentValue = if (gameType == GameType.DICE) value + 3 else value
         val values = mapOf<String, Any?>(
             FIELD_MD5 to result.md5,
-            FIELD_SIZE to result.size,
+            FIELD_SIZE to resultSizes.getValue(result.md5),
             FIELD_CONTENT to "<gameext type=\"${gameType.protocolType}\" content=\"$contentValue\" ></gameext>",
             FIELD_NAME to result.fileName,
             FIELD_SVR_ID to "",
-            FIELD_CATALOG to 50,
+            FIELD_CATALOG to gameType.catalog,
             FIELD_RESERVED_3 to 0,
             FIELD_RESERVED_4 to 0,
-            FIELD_GROUP_ID to "50",
+            FIELD_GROUP_ID to gameType.catalog.toString(),
             FIELD_SOURCE to 0,
             FIELD_DESIGNER_ID to null,
             FIELD_THUMB_URL to null
@@ -199,6 +229,16 @@ private class GameEmojiRuntime(
 
     private fun readString(emojiInfo: Any, name: String): String {
         return KavaReflector.readField(emojiFields[name], emojiInfo) as? String ?: ""
+    }
+
+    private fun resourceSize(result: GameResult): Int {
+        val host = context.hostContext()
+        return runCatching {
+            val resources = host.resources
+            val id = resources.getIdentifier(result.fileName.substringBefore('.'), "drawable", host.packageName)
+            if (id == 0) return result.size
+            resources.openRawResource(id).use { it.available() }
+        }.getOrNull()?.takeIf { it > 0 } ?: result.size
     }
 
     private fun resolveEmojiFields(emojiClass: Class<*>): Map<String, Field>? {
@@ -232,9 +272,9 @@ private class GameEmojiRuntime(
         val gameType: GameType
     )
 
-    private enum class GameType(val protocolType: Int) {
-        RPS(1),
-        DICE(2)
+    private enum class GameType(val protocolType: Int, val catalog: Int) {
+        RPS(1, 49),
+        DICE(2, 50)
     }
 
     private data class GameResult(
@@ -289,5 +329,7 @@ private class GameEmojiRuntime(
         )
         private val RPS_MD5 = RPS_RESULTS.mapTo(HashSet()) { it.md5 }
         private val DICE_MD5 = DICE_RESULTS.mapTo(HashSet()) { it.md5 }
+        private val RPS_NAMES = RPS_RESULTS.mapTo(hashSetOf("jsb", "jsb.png")) { it.fileName }
+        private val DICE_NAMES = DICE_RESULTS.mapTo(hashSetOf("dice", "dice.png")) { it.fileName }
     }
 }

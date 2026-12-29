@@ -12,6 +12,8 @@ object ProtobufPacketSettings {
     const val KEY_SEND_FUNC_ID = "protobuf_packet_send_func_id"
     const val KEY_SEND_ROUTE_ID = "protobuf_packet_send_route_id"
     const val KEY_SEND_PAYLOAD = "protobuf_packet_send_payload"
+    const val KEY_SCHEDULE_ENABLE = "protobuf_packet_schedule_enable"
+    const val KEY_SCHEDULE_TASKS = "protobuf_packet_schedule_tasks"
 
     const val DEFAULT_ENABLE = false
     const val DEFAULT_CAPTURE_REQUEST = true
@@ -22,4 +24,5 @@ object ProtobufPacketSettings {
     const val DEFAULT_SEND_FUNC_ID = "0"
     const val DEFAULT_SEND_ROUTE_ID = "0"
     const val DEFAULT_SEND_PAYLOAD = ""
+    const val DEFAULT_SCHEDULE_ENABLE = true
 }

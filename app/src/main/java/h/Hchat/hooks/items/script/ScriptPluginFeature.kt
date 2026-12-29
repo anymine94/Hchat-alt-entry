@@ -14,7 +14,6 @@ class ScriptPluginFeature : BaseFeature() {
     override fun name(): String = "脚本插件"
 
     override fun onFeatureInit(context: FeatureContext) {
-        h.Hchat.hooks.items.script.engine.RustScriptLibrary.prepare(context.hostContext())
         registerSettingsProvider(ScriptPluginSettingsProvider())
     }
 
@@ -26,6 +25,10 @@ class ScriptPluginFeature : BaseFeature() {
             scheduleDexHooks(context)
             ScriptPluginRuntime.loadEnabledPluginsWhenReady(context.hostContext())
         }
+    }
+
+    override fun onFeatureDestroy(context: FeatureContext) {
+        ScriptPluginRuntime.destroyForHotReload()
     }
 
     private fun scheduleDexHooks(context: FeatureContext) {

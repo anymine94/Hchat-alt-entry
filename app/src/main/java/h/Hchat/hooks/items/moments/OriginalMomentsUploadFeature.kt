@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.moments
 
 import android.content.Intent
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.core.BaseFeature
@@ -69,17 +68,18 @@ private class OriginalMomentsUploadHooker(
         if (!imagePreviewInstalled) {
             locateImagePreviewSendMethod(allowDexSearch)?.let { method ->
                 try {
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!isEnabled()) return
-                            patchGalleryTimelineArgs(param.args)
+                    HookRegistry.get().intercept(method, "${OriginalMomentsUploadFeature.ID}.gallery") { chain ->
+                        if (!isEnabled()) return@intercept chain.proceed()
+                        val args = chain.args.toTypedArray()
+                        runCatching { patchGalleryTimelineArgs(args) }
+                            .onFailure { HLog.e("朋友圈图库参数修正失败", it) }
+                        try {
+                            chain.proceed(args)
+                        } finally {
+                            runCatching { patchGalleryResultIntent(args) }
+                                .onFailure { HLog.e("朋友圈图库结果修正失败", it) }
                         }
-
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (!isEnabled()) return
-                            patchGalleryResultIntent(param.args)
-                        }
-                    })
+                    }
                     imagePreviewInstalled = true
                 } catch (e: Throwable) {
                     HLog.e("$TAG 安装图库返回 Hook 失败: ${e.message}", e)
@@ -89,12 +89,13 @@ private class OriginalMomentsUploadHooker(
         if (!createPicInstalled) {
             locateSnsCreatePicMethod(allowDexSearch)?.let { method ->
                 try {
-                    HookRegistry.get().hook(method, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (!isEnabled()) return
-                            bypassImageReencode(param)
-                        }
-                    })
+                    HookRegistry.get().intercept(method, "${OriginalMomentsUploadFeature.ID}.compress") { chain ->
+                        if (!isEnabled()) return@intercept chain.proceed()
+                        val bypassed = runCatching { bypassImageReencode(chain) }
+                            .onFailure { HLog.e("朋友圈图片压缩绕过失败", it) }
+                            .getOrNull()
+                        bypassed ?: chain.proceed()
+                    }
                     createPicInstalled = true
                 } catch (e: Throwable) {
                     HLog.e("$TAG 安装朋友圈图片压缩 Hook 失败: ${e.message}", e)
@@ -120,20 +121,16 @@ private class OriginalMomentsUploadHooker(
         intent.putExtra("key_delete_origin_file", false)
     }
 
-    private fun bypassImageReencode(param: XC_MethodHook.MethodHookParam) {
-        val args = param.args ?: return
-        if (args.size < 3) return
-        val dir = args[0] as? String ?: return
-        val sourcePath = args[1] as? String ?: return
-        val targetName = args[2] as? String ?: return
-        if (dir.isBlank() || sourcePath.isBlank() || targetName.isBlank()) return
-        if (convertWithoutZip(sourcePath, dir + targetName)) {
-            param.result = true
-            return
-        }
-        if (copyWithWechatVfs(dir, sourcePath, targetName)) {
-            param.result = true
-        }
+    private fun bypassImageReencode(chain: io.github.libxposed.api.XposedInterface.Chain): Any? {
+        val args = chain.args
+        if (args.size < 3) return null
+        val dir = args[0] as? String ?: return null
+        val sourcePath = args[1] as? String ?: return null
+        val targetName = args[2] as? String ?: return null
+        if (dir.isBlank() || sourcePath.isBlank() || targetName.isBlank()) return null
+        if (convertWithoutZip(sourcePath, dir + targetName)) return true
+        if (copyWithWechatVfs(dir, sourcePath, targetName)) return true
+        return null
     }
 
     private fun convertWithoutZip(sourcePath: String, targetPath: String): Boolean {
@@ -148,19 +145,21 @@ private class OriginalMomentsUploadHooker(
 
     private fun copyWithWechatVfs(dir: String, sourcePath: String, targetName: String): Boolean {
         return runCatching {
+            val finder = context.dexFinder()
             val loader = context.hostClassLoader()
-            val vfs = KavaReflector.loadClass("com.tencent.mm.vfs.z6", loader) ?: KavaReflector.loadClass("com.tencent.mm.vfs.w6", loader) ?: return false
-            val exists = KavaReflector.findDeclaredMethod(vfs, "j", String::class.java)
-            val mkdirs = KavaReflector.findDeclaredMethod(vfs, "u", String::class.java)
-            val copy = KavaReflector.findDeclaredMethod(vfs, "c", String::class.java, String::class.java)
-            val size = KavaReflector.findDeclaredMethod(vfs, "k", String::class.java)
-            if (exists == null || mkdirs == null || copy == null || size == null) return false
-            if (KavaReflector.invoke(exists, null, sourcePath) != true) return false
-            KavaReflector.invoke(mkdirs, null, dir)
+            if (!h.Hchat.hooks.api.media.WeChatVfsHelper.fileExists(finder, loader, sourcePath)) {
+                return false
+            }
+            h.Hchat.hooks.api.media.WeChatVfsHelper.mkdirs(finder, loader, dir)
             val targetPath = dir + targetName
-            KavaReflector.invoke(copy, null, sourcePath, targetPath)
-            val copiedSize = (KavaReflector.invoke(size, null, targetPath) as? Number)?.toLong() ?: 0L
-            copiedSize > 0L
+            val copied = h.Hchat.hooks.api.media.WeChatVfsHelper.copyFile(
+                finder,
+                loader,
+                sourcePath,
+                targetPath
+            )
+            if (copied > 0L) return true
+            h.Hchat.hooks.api.media.WeChatVfsHelper.fileLength(finder, loader, targetPath) > 0L
         }.getOrElse {
             HLog.e("$TAG 原图复制失败: ${it.message}", it)
             false

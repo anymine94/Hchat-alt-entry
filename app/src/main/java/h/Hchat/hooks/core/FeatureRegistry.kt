@@ -21,11 +21,11 @@ import h.Hchat.hooks.items.editmsg.EditMessageFeature
 import h.Hchat.hooks.items.emojilimit.EmojiCollectionLimitFeature
 import h.Hchat.hooks.items.emojisave.EmojiSaveFeature
 import h.Hchat.hooks.items.fakelocation.FakeLocationFeature
+import h.Hchat.hooks.items.fakeloginversion.FakeLoginVersionFeature
 import h.Hchat.hooks.items.fakescancamera.FakeScanCameraFeature
 import h.Hchat.hooks.items.fakevoiceduration.FakeVoiceDurationFeature
 import h.Hchat.hooks.items.floatingshortcut.FloatingShortcutFeature
 import h.Hchat.hooks.items.forwardlimit.RemoveForwardLimitFeature
-import h.Hchat.hooks.items.removesharesource.RemoveShareSourceFeature
 import h.Hchat.hooks.items.gameemoji.GameEmojiFeature
 import h.Hchat.hooks.items.groupleave.GroupLeaveMonitorFeature
 import h.Hchat.hooks.items.grouplabel.GroupChatLabelFeature
@@ -40,6 +40,7 @@ import h.Hchat.hooks.items.legacychatinput.LegacyChatInputFeature
 import h.Hchat.hooks.items.linkparse.LinkParseFeature
 import h.Hchat.hooks.items.keepalive.WeChatKeepAliveFeature
 import h.Hchat.hooks.items.keywordnotify.KeywordNotificationFeature
+import h.Hchat.hooks.items.liquidglassmenu.LiquidGlassMenuFeature
 import h.Hchat.hooks.items.membertitle.MemberTitleFeature
 import h.Hchat.hooks.items.messageaffix.MessageAffixFeature
 import h.Hchat.hooks.items.messagebubble.MessageBubbleFeature
@@ -76,7 +77,11 @@ import h.Hchat.hooks.items.quickcontactedit.QuickContactEditFeature
 import h.Hchat.hooks.items.quickmoments.QuickMomentsFeature
 import h.Hchat.hooks.items.quickread.QuickMarkReadFeature
 import h.Hchat.hooks.items.quickterminate.QuickTerminateFeature
+import h.Hchat.hooks.items.floatingchatfooter.FloatingChatFooterFeature
+import h.Hchat.hooks.items.floatingchattopbar.FloatingChatTopBarFeature
+import h.Hchat.hooks.items.quicktoolbar.QuickToolbarFeature
 import h.Hchat.hooks.items.realtail.RealNameTailFeature
+import h.Hchat.hooks.items.removesharesource.RemoveShareSourceFeature
 import h.Hchat.hooks.items.roundavatar.RoundAvatarFeature
 
 import h.Hchat.hooks.items.script.ScriptPluginFeature
@@ -137,7 +142,6 @@ object FeatureRegistry {
             .register(AutoOriginalImageFeature())
             .register(AutoViewOriginalFeature())
             .register(RemoveForwardLimitFeature())
-            .register(RemoveShareSourceFeature())
             .register(AtAllNotificationBlockFeature())
             .register(CallMediaLimitFeature())
             .register(CallRingtoneBlockFeature())
@@ -155,6 +159,10 @@ object FeatureRegistry {
             .register(InputHintFeature())
             .register(LegacyChatInputFeature())
             .register(LinkParseFeature())
+            .register(QuickToolbarFeature())
+            .register(FloatingChatFooterFeature())
+            .register(FloatingChatTopBarFeature())
+            .register(LiquidGlassMenuFeature())
             .register(MessageBubbleFeature())
             .register(MessageTextColorFeature())
             .register(HomeTextColorFeature())
@@ -163,6 +171,7 @@ object FeatureRegistry {
             .register(FakeLocationFeature())
             .register(GameEmojiFeature())
             .register(FakeMiniProgramBaseLibFeature())
+            .register(FakeLoginVersionFeature())
             .register(SkipMiniProgramVideoAdsFeature())
             .register(SkipGlobalMiniProgramSplashAdsFeature())
             .register(QQMusicOrderFeature())
@@ -182,6 +191,7 @@ object FeatureRegistry {
             .register(GroupLeaveMonitorFeature())
             .register(GroupRenameMonitorFeature())
             .register(RemoveMomentsAdsFeature())
+            .register(RemoveShareSourceFeature())
             .register(EditMessageFeature())
             .register(EmojiSaveFeature())
             .register(EmojiCollectionLimitFeature())

@@ -1,7 +1,6 @@
 package h.Hchat.hooks.items.hideavatar
 
 import android.view.View
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
@@ -59,6 +58,7 @@ private class HideChatAvatarRuntime(
     private val methodPrefs = DexMethodCache.prefs(context.hostContext(), "Hchat_hide_chat_avatar_method_cache")
     private val holderFields = ConcurrentHashMap<Class<*>, AvatarFields>()
     private val unsupportedHolderClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val talkerAccessors = ConcurrentHashMap<Class<*>, TalkerAccessor>()
     private val originalMaskWidths = Collections.synchronizedMap(WeakHashMap<View, Int>())
 
     @Volatile private var installed = false
@@ -71,11 +71,20 @@ private class HideChatAvatarRuntime(
             return false
         }
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    applyVisibility(param.args)
+            HookRegistry.get().intercept(method, "${HideChatAvatarFeature.ID}.bind_avatar") { chain ->
+                val args = chain.args.toTypedArray()
+                var result: Any? = null
+                var originalFailure: Throwable? = null
+                try {
+                    result = chain.proceed()
+                } catch (error: Throwable) {
+                    originalFailure = error
                 }
-            })
+                runCatching { applyVisibility(args) }
+                    .onFailure { HLog.e("$TAG 应用聊天头像可见性失败: ${it.message}", it) }
+                originalFailure?.let { throw it }
+                result
+            }
             installed = true
             true
         }.getOrElse {
@@ -88,11 +97,8 @@ private class HideChatAvatarRuntime(
         if (args == null || args.size != 4) return
         val message = args.firstOrNull { it != null && isMessageClass(it.javaClass) } ?: return
         val outgoing = resolveOutgoing(args[2] as? String, message) ?: return
-        val hide = if (outgoing) {
-            prefs.getBoolean(HideChatAvatarSettings.KEY_HIDE_SELF, HideChatAvatarSettings.DEFAULT_HIDE_SELF)
-        } else {
-            prefs.getBoolean(HideChatAvatarSettings.KEY_HIDE_OTHER, HideChatAvatarSettings.DEFAULT_HIDE_OTHER)
-        }
+        val talker = resolveTalker(message)
+        val hide = HideChatAvatarSettings.shouldHideAvatar(prefs, outgoing, talker)
         val holder = args.firstOrNull { it != null && avatarFields(it.javaClass) != null } ?: return
         val fields = avatarFields(holder.javaClass) ?: return
         val avatar = KavaReflector.readField(fields.avatar, holder) as? View ?: return
@@ -131,6 +137,40 @@ private class HideChatAvatarRuntime(
         }
     }
 
+    private fun resolveTalker(message: Any): String {
+        val fromMessage = talkerAccessor(message.javaClass).read(message)?.trim().orEmpty()
+        if (fromMessage.isNotBlank()) return fromMessage
+        return WeChatApis.chatPage()?.currentTalker().orEmpty().trim()
+    }
+
+    private fun talkerAccessor(clazz: Class<*>): TalkerAccessor {
+        talkerAccessors[clazz]?.let { return it }
+        val resolved = resolveTalkerAccessor(clazz)
+        talkerAccessors[clazz] = resolved
+        return resolved
+    }
+
+    private fun resolveTalkerAccessor(clazz: Class<*>): TalkerAccessor {
+        KavaReflector.findMethodRecursive(clazz, "getTalker")
+            ?.takeIf { it.parameterTypes.isEmpty() && it.returnType == String::class.java }
+            ?.let { return TalkerAccessor.MethodAccessor(it) }
+        for (name in arrayOf("field_talker", "talker")) {
+            findFieldRecursive(clazz, name)?.let { return TalkerAccessor.FieldAccessor(it) }
+        }
+        return TalkerAccessor.None
+    }
+
+    private fun findFieldRecursive(clazz: Class<*>, name: String): Field? {
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            KavaReflector.declaredFields(current)
+                .firstOrNull { it.name == name && it.type == String::class.java }
+                ?.let { return it }
+            current = current.superclass
+        }
+        return null
+    }
+
     private fun resolveOutgoing(avatarUsername: String?, message: Any): Boolean? {
         val selfWxId = WeChatApis.account()?.selfWxId().orEmpty()
         if (selfWxId.isNotBlank() && !avatarUsername.isNullOrBlank()) {
@@ -152,6 +192,22 @@ private class HideChatAvatarRuntime(
             is Number -> value.toInt() == 1
             is String -> value.trim().toIntOrNull()?.let { it == 1 }
             else -> null
+        }
+    }
+
+    private sealed interface TalkerAccessor {
+        fun read(message: Any): String?
+
+        class MethodAccessor(private val method: Method) : TalkerAccessor {
+            override fun read(message: Any): String? = KavaReflector.invoke(method, message) as? String
+        }
+
+        class FieldAccessor(private val field: Field) : TalkerAccessor {
+            override fun read(message: Any): String? = KavaReflector.readField(field, message) as? String
+        }
+
+        object None : TalkerAccessor {
+            override fun read(message: Any): String? = null
         }
     }
 

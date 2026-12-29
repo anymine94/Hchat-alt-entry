@@ -19,13 +19,13 @@ try {
     // assumption about a particular machine's Gradle cache or dependency versions.
     fs.writeFileSync(path.join(output, 'settings.gradle'), "rootProject.name = 'conversation-file-regression'\n");
     fs.writeFileSync(path.join(output, 'build.gradle'), `
-repositories { mavenCentral(); maven { url = "https://api.xposed.info/" } }
+repositories { mavenCentral() }
 configurations { compiler; xposed }
 dependencies {
     compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:${kotlin[1]}'
     compiler 'org.jetbrains.kotlin:kotlin-stdlib:${kotlin[1]}'
     compiler 'org.jetbrains:annotations:13.0'
-    xposed 'de.robv.android.xposed:api:82'
+    xposed 'io.github.libxposed:api:102.0.0'
 }
 tasks.register('writeXposedClasspath') {
     doLast { file('xposed.txt').text = configurations.xposed.asPath }
@@ -84,7 +84,8 @@ import java.util.concurrent.atomic.AtomicInteger
             'app/src/main/java/h/Hchat/hooks/items/conversationtabs/ConversationTabsIconPicker.kt',
             'scripts/tests/conversation_group_file/GroupStore.kt',
             'scripts/tests/conversation_group_file/IconStore.kt',
-            'scripts/tests/conversation_group_file/Log.kt'
+            'scripts/tests/conversation_group_file/Log.kt',
+            'scripts/tests/conversation_group_file/HookStub.kt'
         ]);
         console.log('Real Android/Xposed API compile passed (document bridge extracted from QuickDialog)');
     }

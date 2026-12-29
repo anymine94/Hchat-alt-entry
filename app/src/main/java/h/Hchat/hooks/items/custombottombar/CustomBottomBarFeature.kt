@@ -1,6 +1,8 @@
 package h.Hchat.hooks.items.custombottombar
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -38,7 +40,6 @@ import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
@@ -226,6 +227,20 @@ private class CustomBottomBarRuntime(
     @Volatile
     private var lastLauncherActivity = WeakReference<Activity>(null)
 
+    private val application = (hostContext.applicationContext ?: hostContext) as? Application
+
+    private val activityCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            cleanupDestroyedActivity(activity)
+        }
+    }
+
     private val bottomTabAttachListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) {
             applyObservedBottomTab(view as? ViewGroup)
@@ -237,13 +252,53 @@ private class CustomBottomBarRuntime(
     init {
         customPrefs.registerOnSharedPreferenceChangeListener(customPreferenceListener)
         floatingPrefs.registerOnSharedPreferenceChangeListener(floatingPreferenceListener)
+        application?.registerActivityLifecycleCallbacks(activityCallbacks)
     }
 
     fun attachDexKit(context: FeatureContext) {
         dexKitProvider = { context.dexKitBridge() }
     }
 
+    private fun cleanupDestroyedActivity(activity: Activity) {
+        val decor = activity.window?.decorView
+        val staleFloating = synchronized(floatingHosts) {
+            floatingHosts.entries
+                .filter { (view, _) -> isOwnedByActivity(view, activity, decor) }
+                .map { it.key to it.value }
+                .also { list -> list.forEach { floatingHosts.remove(it.first) } }
+        }
+        val staleNative = synchronized(nativeHosts) {
+            nativeHosts.entries
+                .filter { (view, _) -> isOwnedByActivity(view, activity, decor) }
+                .map { it.key to it.value }
+                .also { list -> list.forEach { nativeHosts.remove(it.first) } }
+        }
+        synchronized(knownViews) {
+            val iter = knownViews.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val refAct = entry.value.get()
+                if (refAct == null || refAct === activity || isOwnedByActivity(entry.key, activity, decor)) {
+                    iter.remove()
+                }
+            }
+        }
+        staleFloating.forEach { (_, host) -> host.restore() }
+        staleNative.forEach { (_, host) -> host.restore() }
+    }
+
+    private fun isOwnedByActivity(view: View, activity: Activity, decor: View?): Boolean {
+        if (decor != null && view.rootView === decor) return true
+        var ctx: Context? = view.context
+        while (ctx is ContextWrapper) {
+            if (ctx === activity) return true
+            ctx = ctx.baseContext
+        }
+        return ctx === activity
+    }
+
     fun destroy() {
+        application?.unregisterActivityLifecycleCallbacks(activityCallbacks)
         customPrefs.unregisterOnSharedPreferenceChangeListener(customPreferenceListener)
         floatingPrefs.unregisterOnSharedPreferenceChangeListener(floatingPreferenceListener)
         synchronized(knownViews) { knownViews.clear() }
@@ -288,7 +343,7 @@ private class CustomBottomBarRuntime(
         if (constructors.isEmpty()) return false
         return runCatching {
             constructors.forEach { constructor ->
-                HookRegistry.get().hook(constructor, object : XC_MethodHook() {
+                HookRegistry.get().hook(constructor, object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         observeBottomTab(param.thisObject as? ViewGroup)
                     }
@@ -310,13 +365,17 @@ private class CustomBottomBarRuntime(
             return
         }
         runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val view = param.thisObject as? View ?: return
-                    if (!isBottomBlurSuppressed(view.rootView)) return
-                    clearBottomBlurView(view, invalidate = false)
+            HookRegistry.get().intercept(method, "${CustomBottomBarFeature.ID}.frosted_draw") { chain ->
+                runCatching {
+                    val view = chain.thisObject as? View
+                    if (view != null && isBottomBlurSuppressed(view.rootView)) {
+                        clearBottomBlurView(view, invalidate = false)
+                    }
+                }.onFailure {
+                    logger("微信底部磨砂绘制回调失败: ${method.toGenericString()}", it)
                 }
-            })
+                chain.proceed()
+            }
             frostedDrawHookInstalled = true
         }.onFailure {
             logger("微信底部磨砂绘制 Hook 安装失败: ${method.toGenericString()}", it)
@@ -331,7 +390,7 @@ private class CustomBottomBarRuntime(
             exactSetTo).distinctBy(Method::toGenericString)
         return runCatching {
             methods.forEach { method ->
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
+                HookRegistry.get().hook(method, object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val selectedIndex = if (method == exactSetTo) {
                             param.args.getOrNull(0) as? Int
@@ -393,7 +452,7 @@ private class CustomBottomBarRuntime(
                 !Modifier.isAbstract(it.modifiers)
         } ?: return false
         return runCatching {
-            HookRegistry.get().hook(onResume, object : XC_MethodHook() {
+            HookRegistry.get().hook(onResume, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     applyFromActivity(param.thisObject as? Activity)
                 }
@@ -410,7 +469,7 @@ private class CustomBottomBarRuntime(
         if (createHookInstalled) return true
         val method = locateMainTabCreateMethod(allowDexSearch) ?: return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     applyFromActivity(findActivity(param.thisObject))
                 }
@@ -1366,6 +1425,17 @@ private class CustomBottomBarHost(
             owner.install(this)
             owner.install(composeView)
             owner.installComposition(composeView)
+            owner.syncVisibility(this)
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            owner.syncVisibility(this)
+        }
+
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            owner.syncVisibility(this)
         }
     }
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
@@ -1429,8 +1499,7 @@ private class CustomBottomBarHost(
             parent.clipToPadding = false
             attachComposeHost()
             bottomTab.addOnAttachStateChangeListener(this)
-            val observer = root.viewTreeObserver
-            if (observer.isAlive) observer.addOnPreDrawListener(preDrawListener)
+            attachPreDrawListener(root)
             applied.set(true)
             enforce()
             syncState()
@@ -1443,6 +1512,25 @@ private class CustomBottomBarHost(
             restoreAfterFailedInstall()
             false
         }
+    }
+
+    private var subscribedVtoRef: WeakReference<ViewTreeObserver>? = null
+
+    private fun attachPreDrawListener(target: View) {
+        detachPreDrawListener()
+        val observer = target.viewTreeObserver
+        if (observer.isAlive) {
+            observer.removeOnPreDrawListener(preDrawListener)
+            observer.addOnPreDrawListener(preDrawListener)
+            subscribedVtoRef = WeakReference(observer)
+        }
+    }
+
+    private fun detachPreDrawListener() {
+        subscribedVtoRef?.get()?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDrawListener)
+        subscribedVtoRef = null
+        val observer = root.viewTreeObserver
+        if (observer.isAlive) observer.removeOnPreDrawListener(preDrawListener)
     }
 
     fun isApplied(): Boolean = applied.get()
@@ -1526,8 +1614,7 @@ private class CustomBottomBarHost(
             bottomTab.post(::restoreOnMain)
             return
         }
-        val observer = bottomTab.rootView.viewTreeObserver
-        if (observer.isAlive) observer.addOnPreDrawListener(preDrawListener)
+        attachPreDrawListener(bottomTab.rootView)
         enforce()
         syncState()
         bottomTab.postOnAnimation {
@@ -1536,10 +1623,12 @@ private class CustomBottomBarHost(
     }
 
     override fun onViewDetachedFromWindow(view: View) {
-        val observer = root.viewTreeObserver
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDrawListener)
+        detachPreDrawListener()
         composeHost.visibility = View.GONE
         restoreBottomBlur(root)
+        if (activity.isFinishing || activity.isDestroyed) {
+            restoreOnMain()
+        }
     }
 
     private fun attachComposeHost() {
@@ -1626,8 +1715,7 @@ private class CustomBottomBarHost(
     private fun restoreOnMain() {
         if (!applied.compareAndSet(true, false)) return
         bottomTab.removeOnAttachStateChangeListener(this)
-        val observer = root.viewTreeObserver
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDrawListener)
+        detachPreDrawListener()
         restoreHierarchy()
         onRestored()
     }
@@ -1635,8 +1723,7 @@ private class CustomBottomBarHost(
     private fun restoreAfterFailedInstall() {
         applied.set(false)
         bottomTab.removeOnAttachStateChangeListener(this)
-        val observer = root.viewTreeObserver
-        if (observer.isAlive) observer.removeOnPreDrawListener(preDrawListener)
+        detachPreDrawListener()
         runCatching { restoreHierarchy() }
             .onFailure { logger("自定义底栏挂载失败后恢复原底栏失败", it) }
     }
@@ -1786,6 +1873,23 @@ private class BottomBarComposeOwner : LifecycleOwner, SavedStateRegistryOwner, V
 
     fun installComposition(view: ComposeView) {
         composeRuntime.value.install(view)
+    }
+
+    fun syncVisibility(host: View) {
+        if (composeRuntime.isInitialized()) {
+            composeRuntime.value.syncVisibility(host)
+        } else {
+            val current = lifecycleRegistry.currentState
+            if (current == Lifecycle.State.DESTROYED || !current.isAtLeast(Lifecycle.State.CREATED)) return
+            val target = when {
+                !host.isAttachedToWindow || host.windowVisibility != View.VISIBLE || host.visibility == View.GONE ->
+                    Lifecycle.State.CREATED
+                host.isShown -> Lifecycle.State.RESUMED
+                host.measuredWidth > 0 && host.measuredHeight > 0 -> Lifecycle.State.CREATED
+                else -> Lifecycle.State.STARTED
+            }
+            if (current != target) lifecycleRegistry.currentState = target
+        }
     }
 
     fun attach() {

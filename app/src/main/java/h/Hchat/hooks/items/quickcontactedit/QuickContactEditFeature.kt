@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.quickcontactedit
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -12,7 +13,6 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.ImageView
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.model.ContactLabelBean
@@ -90,13 +90,26 @@ private class QuickContactEditRuntime(
     )
     private data class UpdateResult(val success: Boolean, val message: String)
 
+    private class WeakMenuTarget(
+        activity: Activity,
+        val talker: String,
+        val allowOpenIm: Boolean = false,
+        val isGroup: Boolean = false
+    ) {
+        private val activityRef = WeakReference(activity)
+        fun resolve(): MenuTarget? = activityRef.get()?.let {
+            MenuTarget(it, talker, allowOpenIm = allowOpenIm, isGroup = isGroup)
+        }
+    }
+
     private val prefs = HchatStorage.preferences(context.hostContext(), QuickContactEditSettings.PREFS_NAME)
     private val main = Handler(Looper.getMainLooper())
     private val hookedMethods = ConcurrentHashMap.newKeySet<Method>()
-    private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuTarget>())
-    private val snsMenuBindings = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuTarget>())
+    private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, WeakMenuTarget>())
+    private val snsMenuBindings = Collections.synchronizedMap(WeakHashMap<MenuItem, WeakMenuTarget>())
+
     @Volatile
-    private var pendingSnsMenuTarget: MenuTarget? = null
+    private var pendingSnsMenuTarget: WeakMenuTarget? = null
     private val avatarBindings = Collections.synchronizedMap(WeakHashMap<View, AvatarBinding>())
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == QuickContactEditSettings.KEY_ENABLE && !enabled()) {
@@ -124,12 +137,15 @@ private class QuickContactEditRuntime(
         }
     }
 
-    private data class AvatarBinding(
+    private class AvatarBinding(
         var activity: WeakReference<Activity>,
         var talker: String,
-        val originalListener: View.OnLongClickListener?,
+        originalListener: View.OnLongClickListener?,
         val originalLongClickable: Boolean
-    )
+    ) {
+        private val originalListenerRef = originalListener?.let(::WeakReference)
+        val originalListener: View.OnLongClickListener? get() = originalListenerRef?.get()
+    }
 
     init {
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
@@ -139,7 +155,7 @@ private class QuickContactEditRuntime(
     @Synchronized
     fun installConversationMenuHook(): Boolean {
         val create = ConversationMenuLocator.menuCreateMethod(context, logger)
-        val createInstalled = create != null && hook(create, object : XC_MethodHook() {
+        val createInstalled = create != null && hook(create, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 addMenuItem(param)
             }
@@ -161,14 +177,14 @@ private class QuickContactEditRuntime(
     fun installSnsAvatarMenuHook(): Boolean {
         val methods = SnsAvatarMenuLocator.locate(context, logger)
         val createInstalled = methods.createMethods.count { method ->
-            hook(method, object : XC_MethodHook() {
+            hook(method, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     addSnsAvatarMenuItem(param)
                 }
             })
         }
         val clickInstalled = methods.clickMethods.count { method ->
-            hook(method, object : XC_MethodHook() {
+            hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     handleSnsAvatarMenuClick(param, method)
                 }
@@ -179,7 +195,7 @@ private class QuickContactEditRuntime(
         return createInstalled > 0 && clickInstalled > 0
     }
 
-    private fun addSnsAvatarMenuItem(param: XC_MethodHook.MethodHookParam) {
+    private fun addSnsAvatarMenuItem(param: MethodHook.MethodHookParam) {
         if (!enabled()) return
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
         val view = param.args?.getOrNull(1) as? View ?: return
@@ -188,18 +204,19 @@ private class QuickContactEditRuntime(
         menu.removeItem(SNS_MENU_ITEM_ID)
         snsMenuBindings.clear()
         pendingSnsMenuTarget = null
-        val target = MenuTarget(activity, talker, allowOpenIm = true)
+        val target = WeakMenuTarget(activity, talker, allowOpenIm = true)
         val item = menu.add(0, SNS_MENU_ITEM_ID, menu.size(), MENU_TITLE)
         snsMenuBindings[item] = target
         pendingSnsMenuTarget = target
     }
 
-    private fun handleSnsAvatarMenuClick(param: XC_MethodHook.MethodHookParam, method: Method) {
+    private fun handleSnsAvatarMenuClick(param: MethodHook.MethodHookParam, method: Method) {
         if (!enabled()) return
         val item = param.args?.firstNotNullOfOrNull { it as? MenuItem } ?: return
         if (item.itemId != SNS_MENU_ITEM_ID) return
-        val target = snsMenuBindings.remove(item) ?: pendingSnsMenuTarget ?: return
+        val pending = pendingSnsMenuTarget
         pendingSnsMenuTarget = null
+        val target = (snsMenuBindings.remove(item) ?: pending)?.resolve() ?: return
         param.result = if (method.returnType == Boolean::class.javaPrimitiveType) true else null
         main.post { showActions(target) }
     }
@@ -284,7 +301,7 @@ private class QuickContactEditRuntime(
             "setAvatarOnClickListener",
             View.OnClickListener::class.java
         ) ?: return false
-        return hook(method, object : XC_MethodHook() {
+        return hook(method, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 bindSnsAvatar(param.thisObject, param.args?.getOrNull(0) as? View.OnClickListener)
             }
@@ -381,7 +398,7 @@ private class QuickContactEditRuntime(
         }.getOrDefault(false)
     }
 
-    private fun hook(method: Method, callback: XC_MethodHook): Boolean {
+    private fun hook(method: Method, callback: MethodHook): Boolean {
         if (Modifier.isAbstract(method.modifiers) || method.declaringClass.isInterface) return false
         if (!hookedMethods.add(method)) return true
         return runCatching {
@@ -394,17 +411,23 @@ private class QuickContactEditRuntime(
         }
     }
 
-    private fun addMenuItem(param: XC_MethodHook.MethodHookParam) {
+    private fun addMenuItem(param: MethodHook.MethodHookParam) {
         if (!enabled()) return
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
         if (!installMenuClickHook(param.thisObject)) return
         val target = resolveTarget(param.thisObject) ?: return
         menu.removeItem(MENU_ITEM_ID)
+        bindings.clear()
         val groupId = runCatching { menu.getItem(0).groupId }.getOrDefault(0)
         val title = if (target.isGroup) GROUP_MENU_TITLE else MENU_TITLE
         val item = menu.add(groupId, MENU_ITEM_ID, 0, title)
         moveMenuItemToFront(menu, item, MENU_ITEM_ID)
-        bindings[item] = target
+        bindings[item] = WeakMenuTarget(
+            target.activity,
+            target.talker,
+            allowOpenIm = target.allowOpenIm,
+            isGroup = target.isGroup
+        )
     }
 
     private fun installMenuClickHook(listener: Any?): Boolean {
@@ -425,18 +448,18 @@ private class QuickContactEditRuntime(
                 candidate.returnType == Void.TYPE &&
                     candidate.declaringClass.name.startsWith("com.tencent.mm.ui.conversation.")
             } ?: return false
-        return hook(method, object : XC_MethodHook() {
+        return hook(method, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 handleMenuClick(param)
             }
         })
     }
 
-    private fun handleMenuClick(param: XC_MethodHook.MethodHookParam) {
+    private fun handleMenuClick(param: MethodHook.MethodHookParam) {
         if (!enabled()) return
         val item = param.args?.getOrNull(0) as? MenuItem ?: return
         if (item.itemId != MENU_ITEM_ID) return
-        val target = bindings.remove(item) ?: return
+        val target = bindings.remove(item)?.resolve() ?: return
         param.result = null
         main.post { showActions(target) }
     }

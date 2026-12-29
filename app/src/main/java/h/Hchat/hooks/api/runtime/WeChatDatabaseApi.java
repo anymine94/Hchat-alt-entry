@@ -197,6 +197,10 @@ public final class WeChatDatabaseApi {
     }
 
     public Object nativeMessageById(long msgId) {
+        return nativeMessageById(null, msgId);
+    }
+
+    public Object nativeMessageById(String talker, long msgId) {
         if (msgId <= 0L || dexFinder == null || dexFinder.localMessageClass == null) return null;
         if (!ensureReady()) return null;
 
@@ -206,19 +210,50 @@ public final class WeChatDatabaseApi {
         if (value != null) return value;
 
         storage = getCoreStorage();
-        if (storage == null) return null;
-        Set<Object> visited = new HashSet<>();
-        for (Object candidate : storageFieldObjects(storage)) {
-            if (candidate == null || visited.contains(candidate)) continue;
-            visited.add(candidate);
-            method = findNativeMessageByIdMethod(candidate);
-            value = invokeNativeMessageById(candidate, method, msgId);
-            if (value == null) continue;
-            messageStorage = candidate;
-            nativeMessageByIdMethod = method;
-            return value;
+        if (storage != null) {
+            Set<Object> visited = new HashSet<>();
+            for (Object candidate : storageFieldObjects(storage)) {
+                if (candidate == null || visited.contains(candidate)) continue;
+                visited.add(candidate);
+                method = findNativeMessageByIdMethod(candidate);
+                value = invokeNativeMessageById(candidate, method, msgId);
+                if (value == null) continue;
+                messageStorage = candidate;
+                nativeMessageByIdMethod = method;
+                return value;
+            }
         }
-        return null;
+        return invokeMsgFeatureGetById(talker, msgId);
+    }
+
+    private Object invokeMsgFeatureGetById(String talker, long msgId) {
+        Method featureMethod = dexFinder != null ? dexFinder.nativeMessageByIdMethod : null;
+        if (featureMethod == null || dexFinder.localMessageClass == null) return null;
+        Object service = h.Hchat.hooks.api.media.WeChatInternalServices.getService(
+                dexFinder, featureMethod.getDeclaringClass());
+        if (service == null && !KavaReflector.isStatic(featureMethod)) return null;
+        String effectiveTalker = !TextUtils.isEmpty(talker) ? talker : "talker-ignore";
+        try {
+            Class<?>[] params = featureMethod.getParameterTypes();
+            Object value;
+            if (params.length == 3) {
+                value = KavaReflector.invoke(
+                        featureMethod, service, effectiveTalker, msgId, Boolean.TRUE);
+            } else if (params.length == 2) {
+                value = KavaReflector.invoke(featureMethod, service, effectiveTalker, msgId);
+            } else {
+                return null;
+            }
+            if (!dexFinder.localMessageClass.isInstance(value)) return null;
+            Object idField = KavaReflector.readField(value, "field_msgId");
+            if (idField instanceof Number && ((Number) idField).longValue() <= 0L) {
+                return null;
+            }
+            return value;
+        } catch (Throwable e) {
+            log("MsgFeatureService 读取原生消息异常: " + e.getMessage() + " msgId=" + msgId);
+            return null;
+        }
     }
 
     public boolean updateNativeMessageContent(long msgId, String content, Object sourceMessage) {
@@ -244,6 +279,17 @@ public final class WeChatDatabaseApi {
             Object result = KavaReflector.invokeOrThrow(method, storage, msgId, nativeMessage);
             int rows = result instanceof Number ? ((Number) result).intValue() : 0;
             if (rows > 0) return true;
+            for (Method alt : findAllNativeMessageUpdateMethods(storage, nativeMessage)) {
+                if (alt.equals(method)) continue;
+                try {
+                    Object altResult = KavaReflector.invokeOrThrow(alt, storage, msgId, nativeMessage);
+                    int altRows = altResult instanceof Number ? ((Number) altResult).intValue() : 0;
+                    if (altRows > 0) {
+                        nativeMessageUpdateMethod = alt;
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+            }
             KavaReflector.writeField(contentField, nativeMessage, oldContent);
             return false;
         } catch (Throwable e) {
@@ -251,6 +297,21 @@ public final class WeChatDatabaseApi {
             log("原生消息更新异常: " + e.getMessage() + " msgId=" + msgId);
             return false;
         }
+    }
+
+    private List<Method> findAllNativeMessageUpdateMethods(Object candidate, Object nativeMessage) {
+        List<Method> methods = new ArrayList<>();
+        if (candidate == null || nativeMessage == null) return methods;
+        Class<?> cur = candidate.getClass();
+        while (cur != null && cur != Object.class) {
+            for (Method method : KavaReflector.declaredMethods(cur)) {
+                if (isNativeMessageUpdateMethod(method, nativeMessage)) {
+                    methods.add(KavaReflector.accessible(method));
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return methods;
     }
 
     public Object storageObjectForMethod(Method method) {

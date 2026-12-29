@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -31,7 +29,6 @@ import h.Hchat.ui.FeatureSettingsProvider
 import java.util.concurrent.atomic.AtomicBoolean
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -73,7 +70,7 @@ internal fun CustomBottomBarMiuixPage(
     val latestSavedIconPaths by rememberUpdatedState(savedIconPaths)
     val pageActive = remember { AtomicBoolean(true) }
     val activity = context as? Activity
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("基础设置", "图标", "标题")
     val scrollBehavior = MiuixScrollBehavior()
 
     DisposableEffect(context) {
@@ -89,6 +86,7 @@ internal fun CustomBottomBarMiuixPage(
     }
 
     fun resetDraft() {
+        tabs.selectedIndex = 0
         iconPaths.forEach { path ->
             if (path.isNotBlank() && path !in savedIconPaths) {
                 CustomBottomBarIconStore.delete(context, path)
@@ -207,25 +205,45 @@ internal fun CustomBottomBarMiuixPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "底部导航") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "启用自定义底栏",
-                        summary = "修改微信首页原生底栏",
-                        onCheckedChange = { enabled = it }
-                    )
-                    if (enabled) {
-                        InsetDivider()
+            if (!enabled || tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = enabled,
+                            title = "启用自定义底栏",
+                            summary = "修改微信首页原生底栏",
+                            onCheckedChange = { enabled = it }
+                        )
+                        if (enabled) {
+                            InsetDivider()
+                            SwitchRow(
+                                checked = hideTitles,
+                                title = "隐藏标题",
+                                summary = "只保留底栏图标",
+                                onCheckedChange = { hideTitles = it }
+                            )
+                            InsetDivider()
+                            SwitchRow(
+                                checked = hideBar,
+                                title = "隐藏底栏",
+                                summary = "隐藏微信首页整个底栏",
+                                onCheckedChange = { hideBar = it }
+                            )
+                        }
+                    }
+                }
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = modifyIcons,
                             title = "修改图标",
@@ -242,7 +260,11 @@ internal fun CustomBottomBarMiuixPage(
                                 )
                             }
                         }
-                        InsetDivider()
+                    }
+                }
+            } else {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = modifyTitles,
                             title = "修改标题",
@@ -262,20 +284,6 @@ internal fun CustomBottomBarMiuixPage(
                                 )
                             }
                         }
-                        InsetDivider()
-                        SwitchRow(
-                            checked = hideTitles,
-                            title = "隐藏标题",
-                            summary = "只保留底栏图标",
-                            onCheckedChange = { hideTitles = it }
-                        )
-                        InsetDivider()
-                        SwitchRow(
-                            checked = hideBar,
-                            title = "隐藏底栏",
-                            summary = "隐藏微信首页整个底栏",
-                            onCheckedChange = { hideBar = it }
-                        )
                     }
                 }
             }
@@ -339,7 +347,7 @@ internal fun FloatingBottomBarMiuixPage(
             )
         )
     }
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("基础设置", "玻璃效果", "振动反馈")
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -348,37 +356,63 @@ internal fun FloatingBottomBarMiuixPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "悬浮样式") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "启用悬浮底栏",
-                        summary = "将微信首页底栏悬浮显示在页面底部",
-                        onCheckedChange = {
-                            enabled = it
-                            if (it) {
-                                customSp.edit().putBoolean(CustomBottomBarSettings.KEY_ENABLE, false).commit()
+            if (!enabled || tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = enabled,
+                            title = "启用悬浮底栏",
+                            summary = "将微信首页底栏悬浮显示在页面底部",
+                            onCheckedChange = {
+                                enabled = it
+                                if (it) {
+                                    customSp.edit().putBoolean(CustomBottomBarSettings.KEY_ENABLE, false).commit()
+                                }
+                                sp.edit()
+                                    .putBoolean(FloatingBottomBarSettings.KEY_ENABLE, it)
+                                    .putString(
+                                        FloatingBottomBarSettings.KEY_STYLE,
+                                        FloatingBottomBarSettings.LEGACY_STYLE_FLOATING
+                                    )
+                                    .apply()
                             }
-                            sp.edit()
-                                .putBoolean(FloatingBottomBarSettings.KEY_ENABLE, it)
-                                .putString(
-                                    FloatingBottomBarSettings.KEY_STYLE,
-                                    FloatingBottomBarSettings.LEGACY_STYLE_FLOATING
-                                )
-                                .apply()
+                        )
+                        if (enabled) {
+                            InsetDivider()
+                            SwitchRow(
+                                checked = hideLabels,
+                                title = "隐藏标签文字",
+                                summary = "只显示微信、通讯、发现和我的图标",
+                                onCheckedChange = {
+                                    hideLabels = it
+                                    sp.edit().putBoolean(FloatingBottomBarSettings.KEY_HIDE_LABELS, it).apply()
+                                }
+                            )
+                            InsetDivider()
+                            SwitchRow(
+                                checked = showBadges,
+                                title = "显示角标",
+                                summary = "显示微信、通讯录、发现和我的未读数字或红点",
+                                onCheckedChange = {
+                                    showBadges = it
+                                    sp.edit().putBoolean(FloatingBottomBarSettings.KEY_SHOW_BADGES, it).apply()
+                                }
+                            )
                         }
-                    )
-                    if (enabled) {
-                        InsetDivider()
+                    }
+                }
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = glassEnabled,
                             title = "液态玻璃",
@@ -416,27 +450,11 @@ internal fun FloatingBottomBarMiuixPage(
                                 )
                             }
                         }
-                        InsetDivider()
-                        SwitchRow(
-                            checked = hideLabels,
-                            title = "隐藏标签文字",
-                            summary = "只显示微信、通讯、发现和我的图标",
-                            onCheckedChange = {
-                                hideLabels = it
-                                sp.edit().putBoolean(FloatingBottomBarSettings.KEY_HIDE_LABELS, it).apply()
-                            }
-                        )
-                        InsetDivider()
-                        SwitchRow(
-                            checked = showBadges,
-                            title = "显示角标",
-                            summary = "显示微信、通讯录、发现和我的未读数字或红点",
-                            onCheckedChange = {
-                                showBadges = it
-                                sp.edit().putBoolean(FloatingBottomBarSettings.KEY_SHOW_BADGES, it).apply()
-                            }
-                        )
-                        InsetDivider()
+                    }
+                }
+            } else {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = vibrationEnabled,
                             title = "振动反馈",

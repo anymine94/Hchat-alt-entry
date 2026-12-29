@@ -1,6 +1,6 @@
 package h.Hchat.hooks.items.script.agent
 
-import h.Hchat.hooks.items.script.engine.RustScriptSyntaxValidator as ScriptSyntaxValidator
+import bsh.ScriptSyntaxValidator
 import h.Hchat.utils.HLog
 import java.io.StringReader
 import java.util.Properties
@@ -134,7 +134,12 @@ object ScriptPluginAgentValidator {
         Regex("Runtime\\.getRuntime\\(\\)\\.exec|ProcessBuilder") to "包含执行系统进程的代码，保存前请确认来源和用途",
         Regex("ClassLoader|DexClassLoader|createPackageContext") to "包含 ClassLoader 或跨包加载代码，保存前请确认来源和用途",
         Regex("System\\.load(?:Library)?|\\bloadSo\\s*\\(") to "包含Native库加载代码，保存前请确认来源和用途",
-        Regex("java\\.lang\\.reflect|XposedBridge|XposedHelpers|hookBefore|hookAfter|hookReplace") to "包含反射或 Hook 代码，保存前请确认来源和用途",
+        Regex(
+            "java\\.lang\\.reflect|io\\.github\\.libxposed\\.api|XposedInterface|\\bMethodHook|\\bHookHandle\\b|KavaReflector|" +
+                "hookBefore|hookAfter|hookReplace|hookIntercept|hookAllMethods|hookAllConstructors|invokeOrigin|deoptimize|\\bunhook\\s*\\("
+        ) to "包含反射或 Hook 代码，保存前请确认来源、用途和影响范围",
+        Regex("de\\.robv\\.android\\.xposed|XposedBridge|XposedHelpers|XC_MethodHook|XC_MethodReplacement") to
+            "包含旧版 Xposed 引用，请核对脚本兼容范围和 Hook 目标。新代码优先使用 Hchat 全局函数",
         Regex("\\.delete\\s*\\(") to "包含删除文件的代码，保存前请确认来源和用途",
         Regex("OkHttpClient|new\\s+URL\\s*\\(|Socket|https?://|\\b(?:get|post|download)\\s*\\(\\s*\"https?://") to "包含网络访问代码，保存前请确认请求目标和数据范围"
     )
@@ -157,12 +162,6 @@ object ScriptPluginAgentValidator {
         } catch (error: StackOverflowError) {
             HLog.e("[Hchat:ScriptAgent] BeanShell 语法嵌套过深: $path", error)
             return ScriptPluginAgentIssue(ScriptPluginAgentIssueLevel.ERROR, "$path 语法嵌套过深，无法完成检查")
-        } catch (error: LinkageError) {
-            HLog.e("[Hchat:ScriptAgent] Rust 语法检查引擎加载失败: $path", error)
-            return ScriptPluginAgentIssue(
-                ScriptPluginAgentIssueLevel.ERROR,
-                "$path 无法加载 Rust 语法检查引擎：${error.message}"
-            )
         }
         val error = result.error ?: return null
         val originalLines = code.lines()

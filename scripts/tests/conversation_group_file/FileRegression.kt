@@ -5,7 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import h.Hchat.hooks.items.conversationtabs.ConversationTabsIconPicker
 import h.Hchat.hooks.items.conversationtabs.ConversationTabsIconPickResult
-import de.robv.android.xposed.XposedBridge
+import h.Hchat.hooks.core.HookRegistry
+import h.Hchat.hooks.core.MethodHook
 
 fun waitFor(predicate: () -> Boolean) {
     val deadline = System.nanoTime() + 5_000_000_000L
@@ -49,6 +50,7 @@ fun testLockOrdering() {
 
 fun main(args: Array<String>) {
     if (args.contains("--lock-only")) { testLockOrdering(); println("Lock ordering regression passed"); return }
+    val hooks = HookRegistry.get()
     val activity = Activity()
     var delivered = 0
     fun launch(): Int {
@@ -56,50 +58,50 @@ fun main(args: Array<String>) {
         return activity.launched.last()
     }
     val first = launch()
-    check(XposedBridge.callbacks.size == 1)
-    XposedBridge.result(activity, first, Activity.RESULT_CANCELED)
-    XposedBridge.result(activity, first, Activity.RESULT_CANCELED)
+    check(hooks.callbacks.size == 1)
+    hooks.result(activity, first, Activity.RESULT_CANCELED)
+    hooks.result(activity, first, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(delivered == 1 && XposedBridge.callbacks.isEmpty() && activity.application.listeners.isEmpty())
+    check(delivered == 1 && hooks.callbacks.isEmpty() && activity.application.listeners.isEmpty())
     var picked: ConversationGroupSendPicker.PickedFile? = null
     ConversationGroupSendPicker.launch(activity, "*/*", "test") { picked = it }
-    XposedBridge.result(activity, activity.launched.last(), Activity.RESULT_OK, Intent().apply { data = Uri("report.txt") })
+    hooks.result(activity, activity.launched.last(), Activity.RESULT_OK, Intent().apply { data = Uri("report.txt") })
     waitFor { picked != null }
-    check(picked?.displayName == "report.txt" && XposedBridge.callbacks.isEmpty())
+    check(picked?.displayName == "report.txt" && hooks.callbacks.isEmpty())
     val retired = launch()
-    val oldHook = XposedBridge.callbacks.single()
-    XposedBridge.failNextUnhook.set(true)
-    XposedBridge.result(activity, retired, Activity.RESULT_CANCELED)
+    val oldHook = hooks.callbacks.single()
+    hooks.failNextUnhook.set(true)
+    hooks.result(activity, retired, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(delivered == 2 && XposedBridge.callbacks.size == 1)
+    check(delivered == 2 && hooks.callbacks.size == 1)
     val afterRetry = launch()
-    check(XposedBridge.callbacks.size == 1)
-    oldHook.afterHookedMethod(de.robv.android.xposed.XC_MethodHook.MethodHookParam(
+    check(hooks.callbacks.size == 1)
+    oldHook.afterHookedMethod(MethodHook.MethodHookParam(
         activity, arrayOf(afterRetry, Activity.RESULT_CANCELED, null), false))
     Handler.drain()
-    check(delivered == 2 && XposedBridge.callbacks.size == 1)
-    XposedBridge.result(activity, afterRetry, Activity.RESULT_CANCELED)
+    check(delivered == 2 && hooks.callbacks.size == 1)
+    hooks.result(activity, afterRetry, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(delivered == 3 && XposedBridge.callbacks.isEmpty())
+    check(delivered == 3 && hooks.callbacks.isEmpty())
     val failed = launch()
-    XposedBridge.result(Activity(), failed, Activity.RESULT_CANCELED, failure = true)
+    hooks.result(Activity(), failed, Activity.RESULT_CANCELED, failure = true)
     Handler.drain()
-    check(XposedBridge.callbacks.size == 1 && activity.application.listeners.size == 1)
-    XposedBridge.result(activity, failed, Activity.RESULT_CANCELED, failure = true)
+    check(hooks.callbacks.size == 1 && activity.application.listeners.size == 1)
+    hooks.result(activity, failed, Activity.RESULT_CANCELED, failure = true)
     Handler.drain()
-    check(delivered == 3 && XposedBridge.callbacks.isEmpty() && activity.application.listeners.isEmpty())
+    check(delivered == 3 && hooks.callbacks.isEmpty() && activity.application.listeners.isEmpty())
     val broken = launch()
-    XposedBridge.result(activity, broken, Activity.RESULT_OK, Intent().apply { failData = true })
+    hooks.result(activity, broken, Activity.RESULT_OK, Intent().apply { failData = true })
     Handler.drain()
-    check(delivered == 3 && XposedBridge.callbacks.isEmpty() && activity.application.listeners.isEmpty())
+    check(delivered == 3 && hooks.callbacks.isEmpty() && activity.application.listeners.isEmpty())
     val one = launch()
     val two = launch()
-    XposedBridge.result(activity, one, Activity.RESULT_CANCELED)
+    hooks.result(activity, one, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(delivered == 4 && XposedBridge.callbacks.size == 1)
-    XposedBridge.result(activity, two, Activity.RESULT_CANCELED)
+    check(delivered == 4 && hooks.callbacks.size == 1)
+    hooks.result(activity, two, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(delivered == 5 && XposedBridge.callbacks.isEmpty())
+    check(delivered == 5 && hooks.callbacks.isEmpty())
     val parallelActivity = Activity()
     var parallelDelivered = 0
     val threads = List(8) { Thread {
@@ -107,52 +109,52 @@ fun main(args: Array<String>) {
     } }
     threads.forEach(Thread::start)
     threads.forEach { it.join(5000); check(!it.isAlive) }
-    check(parallelActivity.launched.size == 8 && XposedBridge.callbacks.size == 1)
-    parallelActivity.launched.toList().forEach { XposedBridge.result(parallelActivity, it, Activity.RESULT_CANCELED) }
+    check(parallelActivity.launched.size == 8 && hooks.callbacks.size == 1)
+    parallelActivity.launched.toList().forEach { hooks.result(parallelActivity, it, Activity.RESULT_CANCELED) }
     Handler.drain()
-    check(parallelDelivered == 8 && XposedBridge.callbacks.isEmpty() && parallelActivity.application.listeners.isEmpty())
+    check(parallelDelivered == 8 && hooks.callbacks.isEmpty() && parallelActivity.application.listeners.isEmpty())
     launch()
     activity.destroy()
     Handler.drain()
-    check(delivered == 5 && XposedBridge.callbacks.isEmpty() && activity.application.listeners.isEmpty())
+    check(delivered == 5 && hooks.callbacks.isEmpty() && activity.application.listeners.isEmpty())
     val document = Activity()
     var documentResults = 0
     ConversationGroupDocumentBridge.launchImport(document) { documentResults++ }
     val docCode = document.launched.last()
-    XposedBridge.result(document, docCode, Activity.RESULT_CANCELED)
-    XposedBridge.result(document, docCode, Activity.RESULT_CANCELED)
+    hooks.result(document, docCode, Activity.RESULT_CANCELED)
+    hooks.result(document, docCode, Activity.RESULT_CANCELED)
     Handler.drain()
-    check(documentResults == 1 && XposedBridge.callbacks.isEmpty() && document.application.listeners.isEmpty())
+    check(documentResults == 1 && hooks.callbacks.isEmpty() && document.application.listeners.isEmpty())
     ConversationGroupDocumentBridge.launchExport(document, "{}") { documentResults++ }
-    XposedBridge.result(document, document.launched.last(), Activity.RESULT_OK, Intent().apply { data = Uri("export.json") })
+    hooks.result(document, document.launched.last(), Activity.RESULT_OK, Intent().apply { data = Uri("export.json") })
     waitFor { documentResults == 2 }
-    check(XposedBridge.callbacks.isEmpty())
+    check(hooks.callbacks.isEmpty())
     ConversationGroupDocumentBridge.launchExport(document, "{}") { documentResults++ }
-    XposedBridge.result(document, document.launched.last(), Activity.RESULT_CANCELED, failure = true)
+    hooks.result(document, document.launched.last(), Activity.RESULT_CANCELED, failure = true)
     Handler.drain()
-    check(documentResults == 2 && XposedBridge.callbacks.isEmpty() && document.application.listeners.isEmpty())
+    check(documentResults == 2 && hooks.callbacks.isEmpty() && document.application.listeners.isEmpty())
     ConversationGroupDocumentBridge.launchImport(document) { documentResults++ }
-    XposedBridge.result(document, document.launched.last(), Activity.RESULT_OK, Intent().apply { failData = true })
+    hooks.result(document, document.launched.last(), Activity.RESULT_OK, Intent().apply { failData = true })
     Handler.drain()
-    check(documentResults == 2 && XposedBridge.callbacks.isEmpty() && document.application.listeners.isEmpty())
+    check(documentResults == 2 && hooks.callbacks.isEmpty() && document.application.listeners.isEmpty())
     ConversationGroupDocumentBridge.launchImport(document) { documentResults++ }
     document.destroy()
-    check(documentResults == 2 && XposedBridge.callbacks.isEmpty() && document.application.listeners.isEmpty())
+    check(documentResults == 2 && hooks.callbacks.isEmpty() && document.application.listeners.isEmpty())
     val iconActivity = Activity()
     var iconResult: ConversationTabsIconPickResult? = null
     ConversationTabsIconPicker.launch(iconActivity, "tab") { iconResult = it }
-    XposedBridge.result(iconActivity, iconActivity.launched.last(), Activity.RESULT_CANCELED, failure = true)
+    hooks.result(iconActivity, iconActivity.launched.last(), Activity.RESULT_CANCELED, failure = true)
     Handler.drain()
     check(iconResult === ConversationTabsIconPickResult.CANCELLED)
     ConversationTabsIconPicker.cancelAll()
-    check(XposedBridge.callbacks.isEmpty())
+    check(hooks.callbacks.isEmpty())
     testLockOrdering()
 
     // 一个请求正在释放时，另一个请求已登记但仍处于启动中。
     val overlap = Activity()
     var overlapDelivered = 0
     ConversationGroupSendPicker.launch(overlap, "*/*", "test") { overlapDelivered++ }
-    XposedBridge.result(overlap, overlap.launched.last(), Activity.RESULT_CANCELED)
+    hooks.result(overlap, overlap.launched.last(), Activity.RESULT_CANCELED)
     val startEntered = java.util.concurrent.CountDownLatch(1)
     val allowStart = java.util.concurrent.CountDownLatch(1)
     val unregisterEntered = java.util.concurrent.CountDownLatch(1)
@@ -170,11 +172,11 @@ fun main(args: Array<String>) {
     allowStart.countDown()
     launching.join(5000); delivering.join(5000)
     check(!launching.isAlive && !delivering.isAlive && overlap.launched.size == 2)
-    check(overlapDelivered == 1 && XposedBridge.callbacks.size == 1)
+    check(overlapDelivered == 1 && hooks.callbacks.size == 1)
     overlap.beforeStart = null
-    XposedBridge.result(overlap, overlap.launched.last(), Activity.RESULT_CANCELED)
+    hooks.result(overlap, overlap.launched.last(), Activity.RESULT_CANCELED)
     Handler.drain()
-    check(overlapDelivered == 2 && XposedBridge.callbacks.isEmpty() && overlap.application.listeners.isEmpty())
+    check(overlapDelivered == 2 && hooks.callbacks.isEmpty() && overlap.application.listeners.isEmpty())
 
     // 回调中重入启动下一次选择时，新请求的 Hook 必须保留。
     val reentrant = Activity()
@@ -182,12 +184,12 @@ fun main(args: Array<String>) {
     ConversationGroupSendPicker.launch(reentrant, "*/*", "test") {
         ConversationGroupSendPicker.launch(reentrant, "*/*", "test") { reentered = true }
     }
-    XposedBridge.result(reentrant, reentrant.launched.last(), Activity.RESULT_CANCELED)
+    hooks.result(reentrant, reentrant.launched.last(), Activity.RESULT_CANCELED)
     Handler.drain()
-    check(reentrant.launched.size == 2 && XposedBridge.callbacks.size == 1)
-    XposedBridge.result(reentrant, reentrant.launched.last(), Activity.RESULT_CANCELED)
+    check(reentrant.launched.size == 2 && hooks.callbacks.size == 1)
+    hooks.result(reentrant, reentrant.launched.last(), Activity.RESULT_CANCELED)
     Handler.drain()
-    check(reentered && XposedBridge.callbacks.isEmpty())
+    check(reentered && hooks.callbacks.isEmpty())
 
     val other = Activity()
     var released = 0

@@ -344,7 +344,16 @@ public final class WeChatVoiceApi {
         Method start = dexFinder.voicePlaybackStartMethod;
         Class<?> playerClass = start != null ? start.getDeclaringClass() : null;
         Constructor<?> constructor = KavaReflector.findConstructor(playerClass, Context.class, int.class);
-        Object player = KavaReflector.newInstance(constructor, hostContext, 0);
+        Object player = constructor != null
+                ? KavaReflector.newInstance(constructor, hostContext, 0)
+                : null;
+        if (player == null) {
+            Constructor<?> speedCtor = KavaReflector.findConstructor(
+                    playerClass, Context.class, int.class, float.class);
+            if (speedCtor != null) {
+                player = KavaReflector.newInstance(speedCtor, hostContext, 0, 1.0f);
+            }
+        }
         if (player == null) {
             log("播放原语音失败: 创建原生播放器失败");
             return false;

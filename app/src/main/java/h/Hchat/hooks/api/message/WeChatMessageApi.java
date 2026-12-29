@@ -16,10 +16,12 @@ import h.Hchat.hooks.api.model.WeChatContact;
 import h.Hchat.hooks.api.model.WeChatMessage;
 import h.Hchat.hooks.api.model.WeChatQuoteMsg;
 import h.Hchat.hooks.api.net.WeChatNetworkDispatcher;
+import h.Hchat.hooks.core.DexInstallScheduler;
 import h.Hchat.utils.KavaReflector;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -194,7 +196,10 @@ public final class WeChatMessageApi {
     public void installNetworkHook() {
         if (networkHookInstalled || networkDispatcher == null || dexFinder == null) return;
         if (dexFinder.netQueueClass == null && dexFinder.netQueueCandidateClasses.isEmpty()) return;
-        networkDispatcher.hookNetworkQueue(dexFinder.netQueueClass, dexFinder.netQueueCandidateClasses);
+        networkDispatcher.hookNetworkQueue(
+                dexFinder.netQueueClass,
+                dexFinder.netQueueCandidateClasses,
+                dexFinder.mmKernelClass);
         networkHookInstalled = true;
     }
 
@@ -328,7 +333,7 @@ public final class WeChatMessageApi {
             WeChatApis.database().messageTableForTalker(message.talker);
         }
         Object nativeMessage = WeChatApis.database() != null
-                ? WeChatApis.database().nativeMessageById(localMsgId)
+                ? WeChatApis.database().nativeMessageById(message.talker, localMsgId)
                 : null;
         if (nativeMessage == null) {
             nativeMessage = findNativeMessage(message);
@@ -391,13 +396,13 @@ public final class WeChatMessageApi {
 
     private Object findNativeMessage(WeChatMessage message) {
         if (message == null || WeChatApis.database() == null) return null;
-        Object nativeMessage = WeChatApis.database().nativeMessageById(message.msgId);
+        Object nativeMessage = WeChatApis.database().nativeMessageById(message.talker, message.msgId);
         if (nativeMessage != null) return nativeMessage;
 
         if (message.msgSvrId > 0L && messageStoreApi != null) {
             WeChatMessage bySvrId = messageStoreApi.getMessageBySvrId(message.talker, message.msgSvrId);
             if (bySvrId != null && bySvrId.msgId > 0L && bySvrId.msgId != message.msgId) {
-                nativeMessage = WeChatApis.database().nativeMessageById(bySvrId.msgId);
+                nativeMessage = WeChatApis.database().nativeMessageById(bySvrId.talker, bySvrId.msgId);
                 if (nativeMessage != null) return nativeMessage;
             }
         }
@@ -702,6 +707,20 @@ public final class WeChatMessageApi {
         return dexFinder != null && dexFinder.sendXmlAppMsgMethod != null;
     }
 
+    // 仅补定位，调度器按安装代次合并请求。失败的发送不入队，避免重复投递。
+    public void prepareSendXml() {
+        if (dexFinder == null || canSendXml() || WeChatApis.messages() != this) return;
+        try {
+            DexInstallScheduler.scheduleTask("wechat_api:send_xml", "XML 发送接口定位",
+                    DexInstallScheduler.Stage.BRIDGE, -60, () -> {
+                        dexFinder.resolveSendXmlApi();
+                        return canSendXml();
+                    });
+        } catch (RejectedExecutionException error) {
+            log("XML发送接口定位调度失败: " + error.getMessage());
+        }
+    }
+
     public boolean sendAt(String talker, String wxId, String text) {
         if (TextUtils.isEmpty(wxId)) {
             log("发送@文本失败: wxId 为空");
@@ -855,26 +874,28 @@ public final class WeChatMessageApi {
     }
 
     private boolean sendAppMsgXml(String talker, String xml) {
-        if (!canSendXml()) {
+        Method sendMethod = dexFinder != null ? dexFinder.sendXmlAppMsgMethod : null;
+        if (sendMethod == null) {
+            prepareSendXml();
             log("发送XML失败: AppMsgLogic API 未就绪");
             return false;
         }
 
         try {
-            Method sendMethod = dexFinder.sendXmlAppMsgMethod;
             Object appMessage = parseAppMessage(sendMethod.getParameterTypes()[0], xml);
             if (appMessage == null) {
                 log("发送XML失败: 微信解析AppMsg失败");
                 return false;
             }
+            sanitizeAppMessageForSend(appMessage);
 
             String msgSource = extractMsgSource(xml);
             Object[] args = buildSendAppMsgArgs(sendMethod, appMessage, talker, xml, msgSource);
-            if (args.length == 12 && args[9] == null) {
+            if (args.length >= 12 && args[9] == null) {
                 log("发送XML失败: MsgIdTalker参数创建失败");
                 return false;
             }
-            Object result = KavaReflector.invoke(sendMethod, null, args);
+            Object result = KavaReflector.invokeOrThrow(sendMethod, null, args);
             boolean success = isSuccessfulPair(result);
             if (!success) {
                 log("发送XML失败: AppMsgLogic返回 " + pairToString(result));
@@ -882,9 +903,35 @@ public final class WeChatMessageApi {
                 dispatchLocalSend(talker, xml, MESSAGE_TYPE_APP_XML, msgSource);
             }
             return success;
-        } catch (Throwable e) {
-            log("发送XML异常: " + e.getMessage());
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            log("发送XML异常: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
             return false;
+        } catch (Throwable e) {
+            log("发送XML异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    static void sanitizeAppMessageForSend(Object appMessage) {
+        if (appMessage == null) return;
+        Class<?> cur = appMessage.getClass();
+        while (cur != null && cur != Object.class) {
+            for (Field field : KavaReflector.declaredFields(cur)) {
+                if (KavaReflector.isStatic(field) || field.getType() != Pair.class) continue;
+                Object current = KavaReflector.readField(field, appMessage);
+                if (current == null) {
+                    KavaReflector.writeField(field, appMessage, new Pair<>("", ""));
+                } else if (current instanceof Pair) {
+                    Pair<?, ?> pair = (Pair<?, ?>) current;
+                    if (pair.first == null || pair.second == null) {
+                        Object first = pair.first != null ? pair.first : "";
+                        Object second = pair.second != null ? pair.second : "";
+                        KavaReflector.writeField(field, appMessage, new Pair<>(first, second));
+                    }
+                }
+            }
+            cur = cur.getSuperclass();
         }
     }
 
@@ -940,10 +987,13 @@ public final class WeChatMessageApi {
 
         if (params.length == 10) {
             args[9] = 0L;
-        } else if (params.length == 12) {
+        } else if (params.length >= 12 && params.length <= 14) {
             args[9] = newMsgIdTalker(params[9], talker);
             args[10] = false;
             args[11] = "";
+            // 与微信的 12 参数转调入口一致，8.0.78 补 null，8.0.81 再补空串。
+            if (params.length >= 13) args[12] = null;
+            if (params.length == 14) args[13] = "";
         }
         return args;
     }
@@ -1335,6 +1385,12 @@ public final class WeChatMessageApi {
             });
         } catch (RejectedExecutionException ignored) {
             THUMB_PREFETCHING.remove(url);
+        }
+    }
+
+    public static void clearThumbCache() {
+        synchronized (THUMB_DATA_CACHE) {
+            THUMB_DATA_CACHE.clear();
         }
     }
 

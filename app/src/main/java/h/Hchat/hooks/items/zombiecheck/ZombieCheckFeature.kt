@@ -1,6 +1,6 @@
 package h.Hchat.hooks.items.zombiecheck
 
-import de.robv.android.xposed.XC_MethodHook
+import h.Hchat.hooks.core.MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
@@ -80,7 +80,7 @@ internal class ZombieCheckHooker(
             val callback = locateCallbackMethod(constructor) ?: return false
             locateDeleteMethod()
             WeChatApis.network()?.installNetworkHook(context.dexFinder())
-            HookRegistry.get().hook(callback, object : XC_MethodHook() {
+            HookRegistry.get().hook(callback, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val args = param.args ?: return
                     if (args.size != 3) return
@@ -133,10 +133,10 @@ internal class ZombieCheckHooker(
                 logger("删除好友服务实例获取失败: ${method.toGenericString()}", null)
                 return false
             }
-            val args = if (method.parameterTypes.size == 2) {
-                arrayOf<Any?>(wxid, shouldClearRecord(wxid, clearRecord))
-            } else {
-                arrayOf<Any?>(wxid)
+            val args = when (method.parameterTypes.size) {
+                3 -> arrayOf<Any?>(wxid, shouldClearRecord(wxid, clearRecord), false)
+                2 -> arrayOf<Any?>(wxid, shouldClearRecord(wxid, clearRecord))
+                else -> arrayOf<Any?>(wxid)
             }
             KavaReflector.invokeOrThrow(method, service, *args)
             true
@@ -159,7 +159,7 @@ internal class ZombieCheckHooker(
             return it
         }
         val finder = context.dexFinder()
-        if (finder.serviceGetterMethod == null) {
+        if (finder.serviceGetterMethod == null || finder.kernelServiceGetterMethod == null) {
             finder.resolveServiceManagerApi()
         }
         WeChatInternalServices.getService(finder, owner)?.let {
@@ -295,14 +295,19 @@ internal class ZombieCheckHooker(
 
     private fun isProbeConstructor(constructor: Constructor<*>): Boolean {
         val types = constructor.parameterTypes
-        if (types.size != 29 && types.size != 30) return false
+        if (types.size < 29 || types.size > 34) return false
         if (types[0] != java.lang.Double.TYPE) return false
         val stringIndexes = intArrayOf(1, 2, 3, 6, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 20, 21, 22, 23, 25, 27, 28)
         if (stringIndexes.any { types[it] != String::class.java }) return false
         val intIndexes = intArrayOf(4, 5, 7, 13, 24, 26)
         if (intIndexes.any { types[it] != java.lang.Integer.TYPE }) return false
         if (types[19].name != "com.tencent.mm.autogen.events.F2fDynamicStartPayEvent") return false
-        if (types.size == 30 && types[29] != java.lang.Boolean.TYPE) return false
+        if (types.size >= 30 && types[29] != java.lang.Boolean.TYPE) return false
+        if (types.size >= 31 && types[30] != String::class.java) return false
+        for (i in 31 until types.size) {
+            val t = types[i]
+            if (!t.isPrimitive && t != String::class.java) return false
+        }
         return constructor.declaringClass.name.startsWith("com.tencent.mm.plugin.remittance.model.")
     }
 
@@ -317,6 +322,13 @@ internal class ZombieCheckHooker(
     private fun isDeleteMethod(method: Method): Boolean {
         if (KavaReflector.isStatic(method) || method.returnType != java.lang.Void.TYPE) return false
         val types = method.parameterTypes
+        if (types.size == 3 &&
+            types[0] == String::class.java &&
+            types[1] == java.lang.Boolean.TYPE &&
+            types[2] == java.lang.Boolean.TYPE
+        ) {
+            return true
+        }
         if (types.size == 2 && types[0] == String::class.java && types[1] == java.lang.Boolean.TYPE) {
             return true
         }
@@ -341,8 +353,8 @@ internal class ZombieCheckHooker(
 
     companion object {
         private const val CACHE_PREFS = "Hchat_zombie_check_method_cache"
-        private const val CACHE_PROBE_CONSTRUCTOR = "probe_constructor_v1"
+        private const val CACHE_PROBE_CONSTRUCTOR = "probe_constructor_v2"
         private const val CACHE_CALLBACK = "probe_callback_v1"
-        private const val CACHE_DELETE_METHOD = "delete_contact_method_v2"
+        private const val CACHE_DELETE_METHOD = "delete_contact_method_v3"
     }
 }

@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.inputhint
 
+import h.Hchat.hooks.core.MethodHook
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
@@ -7,15 +8,16 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.View
 import android.widget.TextView
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.script.ScriptSendButtonHook
 import h.Hchat.utils.KavaReflector
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 class InputHintFeature : BaseFeature() {
     private var runtime: InputHintRuntime? = null
@@ -68,6 +70,9 @@ private class InputHintRuntime(
     private val inputBindings = Collections.synchronizedMap(
         WeakHashMap<Any, InputHintBinding>()
     )
+    private val trackedInputHashes = ConcurrentHashMap.newKeySet<Int>()
+    private val hookedSetHintMethods = ConcurrentHashMap.newKeySet<Method>()
+    private val applyingDepth = ThreadLocal<Int>()
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == InputHintSettings.KEY_ENABLE ||
             key == InputHintSettings.KEY_TEMPLATE ||
@@ -102,12 +107,28 @@ private class InputHintRuntime(
             logger("未找到聊天输入区挂载方法", null)
             return false
         }
+        val footerSetHintMethod = KavaReflector.findMethodRecursive(
+            footerClass,
+            "setHint",
+            CharSequence::class.java
+        )
         return runCatching {
-            HookRegistry.get().hook(attachMethod, object : XC_MethodHook() {
+            HookRegistry.get().hook(attachMethod, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     bindFooter(param.thisObject)
                 }
             })
+            if (footerSetHintMethod != null && hookedSetHintMethods.add(footerSetHintMethod)) {
+                HookRegistry.get().hook(footerSetHintMethod, object : MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        onFooterSetHintBefore(param)
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        onSetHintAfter(param)
+                    }
+                })
+            }
             inputHookInstalled = true
             true
         }.getOrElse {
@@ -127,13 +148,22 @@ private class InputHintRuntime(
     fun destroy() {
         active = false
         prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
-        val inputs = synchronized(inputBindings) {
-            inputBindings.entries.map { it.key to it.value }.also { inputBindings.clear() }
+        val uniqueEntries = synchronized(inputBindings) {
+            val seen = Collections.newSetFromMap(java.util.IdentityHashMap<InputHintBinding, Boolean>())
+            val list = ArrayList<Pair<Any, InputHintBinding>>()
+            inputBindings.values.forEach { binding ->
+                if (seen.add(binding)) {
+                    binding.primaryInput.get()?.let { list.add(it to binding) }
+                }
+            }
+            inputBindings.clear()
+            list
         }
-        inputs.forEach { (input, binding) ->
+        trackedInputHashes.clear()
+        uniqueEntries.forEach { (input, binding) ->
             postToInput(input) {
                 if (binding.appliedHint != null && TextUtils.equals(readHint(input), binding.appliedHint)) {
-                    writeHint(input, binding.originalHint)
+                    withApplyingGuard { writeHint(input, binding.originalHint) }
                 }
             }
         }
@@ -152,36 +182,175 @@ private class InputHintRuntime(
         }
     }
 
-    private fun bindInput(input: Any) {
+    private fun bindInput(input: Any): InputHintBinding? {
         ScriptSendButtonHook.trackInputView(input)
-        if (!supportsHint(input)) return
-        synchronized(inputBindings) {
-            if (!inputBindings.containsKey(input)) {
-                inputBindings[input] = InputHintBinding(readHint(input))
+        if (!supportsHint(input)) return null
+        val targets = collectInputTargets(input)
+        val binding = synchronized(inputBindings) {
+            val existing = targets.firstNotNullOfOrNull { inputBindings[it] }
+                ?: InputHintBinding(java.lang.ref.WeakReference(input), readHint(input))
+            if (existing.primaryInput.get() == null) {
+                existing.primaryInput = java.lang.ref.WeakReference(input)
+            }
+            targets.forEach { target ->
+                inputBindings[target] = existing
+                trackedInputHashes.add(System.identityHashCode(target))
+            }
+            existing
+        }
+        targets.forEach(::ensureInputSetHintHook)
+        applyHint(input, binding)
+        return binding
+    }
+
+    private fun collectInputTargets(input: Any): List<Any> {
+        val result = ArrayList<Any>(4)
+        fun addUnique(candidate: Any?) {
+            if (candidate == null) return
+            if (result.none { it === candidate } && supportsHint(candidate)) {
+                result.add(candidate)
             }
         }
-        applyHint(input)
+        addUnique(input)
+        val realMethod = KavaReflector.findMethodRecursive(input.javaClass, "getRealEditText")
+        if (realMethod != null && realMethod.parameterTypes.isEmpty()) {
+            addUnique(KavaReflector.invoke(realMethod, input))
+        }
+        if (input.javaClass.name == MM_FLEX_EDIT_TEXT_CLASS) {
+            for (field in KavaReflector.declaredFields(input.javaClass)) {
+                if (KavaReflector.isStatic(field) || field.type.isPrimitive) continue
+                val value = KavaReflector.readField(field, input) ?: continue
+                if (value !== input && (value is TextView || supportsHint(value))) {
+                    addUnique(value)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun ensureInputSetHintHook(target: Any) {
+        val method = KavaReflector.findMethodRecursive(
+            target.javaClass,
+            "setHint",
+            CharSequence::class.java
+        ) ?: return
+        if (!hookedSetHintMethods.add(method)) return
+        runCatching {
+            HookRegistry.get().hook(method, object : MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    onInputSetHintBefore(param)
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    onSetHintAfter(param)
+                }
+            })
+        }.onFailure {
+            hookedSetHintMethods.remove(method)
+            logger("输入框 setHint Hook 安装失败: ${method.declaringClass.name}", it)
+        }
+    }
+
+    private fun onFooterSetHintBefore(param: MethodHook.MethodHookParam) {
+        if (!active || isApplyingHint()) return
+        val footer = param.thisObject ?: return
+        val input = ScriptSendButtonHook.findInputView(footer) ?: return
+        val binding = ensureBindingForSetHint(input) ?: return
+        interceptSetHint(param, binding)
+    }
+
+    private fun onInputSetHintBefore(param: MethodHook.MethodHookParam) {
+        if (!active || isApplyingHint()) return
+        val target = param.thisObject ?: return
+        if (!trackedInputHashes.contains(System.identityHashCode(target))) return
+        val binding = synchronized(inputBindings) { inputBindings[target] } ?: return
+        interceptSetHint(param, binding)
+    }
+
+    private fun ensureBindingForSetHint(input: Any): InputHintBinding? {
+        if (!supportsHint(input)) return null
+        val targets = collectInputTargets(input)
+        val binding = synchronized(inputBindings) {
+            val existing = targets.firstNotNullOfOrNull { inputBindings[it] }
+                ?: InputHintBinding(java.lang.ref.WeakReference(input), readHint(input))
+            if (existing.primaryInput.get() == null) {
+                existing.primaryInput = java.lang.ref.WeakReference(input)
+            }
+            targets.forEach { target ->
+                inputBindings[target] = existing
+                trackedInputHashes.add(System.identityHashCode(target))
+            }
+            existing
+        }
+        targets.forEach(::ensureInputSetHintHook)
+        return binding
+    }
+
+    private fun interceptSetHint(param: MethodHook.MethodHookParam, binding: InputHintBinding) {
+        val args = param.args ?: return
+        if (args.isEmpty()) return
+        val incoming = args[0] as? CharSequence
+        if (!isEnabled()) {
+            binding.originalHint = incoming
+            binding.appliedHint = null
+            return
+        }
+        val renderedHint = renderCurrentHint()
+        if (binding.appliedHint == null || !TextUtils.equals(incoming, binding.appliedHint)) {
+            binding.originalHint = incoming
+        }
+        binding.appliedHint = renderedHint
+        args[0] = renderedHint
+        pushApplyingGuard(param)
+    }
+
+    private fun onSetHintAfter(param: MethodHook.MethodHookParam) {
+        if (param.getObjectExtra(EXTRA_GUARD_PUSHED) == true) {
+            param.setObjectExtra(EXTRA_GUARD_PUSHED, null)
+            popApplyingGuard()
+        }
     }
 
     private fun refreshAttachedInputs() {
-        val inputs = synchronized(inputBindings) { inputBindings.keys.toList() }
+        val primaryInputs = synchronized(inputBindings) {
+            val seen = Collections.newSetFromMap(java.util.IdentityHashMap<InputHintBinding, Boolean>())
+            val list = ArrayList<Pair<Any, InputHintBinding>>()
+            inputBindings.values.forEach { binding ->
+                if (seen.add(binding)) {
+                    binding.primaryInput.get()?.let { list.add(it to binding) }
+                }
+            }
+            list
+        }
         mainHandler.post {
-            inputs.forEach { input ->
-                if ((input as? View)?.isAttachedToWindow != false) applyHint(input)
+            primaryInputs.forEach { (input, binding) ->
+                if ((input as? View)?.isAttachedToWindow != false) applyHint(input, binding)
             }
         }
     }
 
-    private fun applyHint(input: Any) {
+    private fun applyHint(input: Any, binding: InputHintBinding) {
         if (!active) return
-        val binding = synchronized(inputBindings) { inputBindings[input] } ?: return
-        if (!prefs.getBoolean(InputHintSettings.KEY_ENABLE, InputHintSettings.DEFAULT_ENABLE)) {
+        if (!isEnabled()) {
             if (binding.appliedHint != null && TextUtils.equals(readHint(input), binding.appliedHint)) {
-                writeHint(input, binding.originalHint)
+                withApplyingGuard { writeHint(input, binding.originalHint) }
             }
             binding.appliedHint = null
             return
         }
+        val renderedHint = renderCurrentHint()
+        val currentHint = readHint(input)
+        if (binding.appliedHint == null || !TextUtils.equals(currentHint, binding.appliedHint)) {
+            binding.originalHint = currentHint
+        }
+        binding.appliedHint = renderedHint
+        withApplyingGuard { writeHint(input, renderedHint) }
+    }
+
+    private fun isEnabled(): Boolean =
+        prefs.getBoolean(InputHintSettings.KEY_ENABLE, InputHintSettings.DEFAULT_ENABLE)
+
+    private fun renderCurrentHint(): String {
         val statisticsEnabled = prefs.getBoolean(
             InputHintSettings.KEY_STATISTICS_ENABLE,
             InputHintSettings.DEFAULT_STATISTICS_ENABLE
@@ -191,13 +360,28 @@ private class InputHintRuntime(
         } else {
             InputHintStats()
         }
-        val renderedHint = InputHintSettings.renderTemplate(InputHintSettings.template(prefs), stats)
-        val currentHint = readHint(input)
-        if (binding.appliedHint == null || !TextUtils.equals(currentHint, binding.appliedHint)) {
-            binding.originalHint = currentHint
+        return InputHintSettings.renderTemplate(InputHintSettings.template(prefs), stats)
+    }
+
+    private fun isApplyingHint(): Boolean = (applyingDepth.get() ?: 0) > 0
+
+    private fun pushApplyingGuard(param: MethodHook.MethodHookParam) {
+        applyingDepth.set((applyingDepth.get() ?: 0) + 1)
+        param.setObjectExtra(EXTRA_GUARD_PUSHED, true)
+    }
+
+    private fun popApplyingGuard() {
+        val next = (applyingDepth.get() ?: 0) - 1
+        if (next <= 0) applyingDepth.remove() else applyingDepth.set(next)
+    }
+
+    private inline fun withApplyingGuard(block: () -> Unit) {
+        applyingDepth.set((applyingDepth.get() ?: 0) + 1)
+        try {
+            block()
+        } finally {
+            popApplyingGuard()
         }
-        binding.appliedHint = renderedHint
-        writeHint(input, renderedHint)
     }
 
     private fun supportsHint(input: Any): Boolean {
@@ -243,9 +427,12 @@ private class InputHintRuntime(
 
     companion object {
         private const val CHAT_FOOTER_CLASS = "com.tencent.mm.pluginsdk.ui.chat.ChatFooter"
+        private const val MM_FLEX_EDIT_TEXT_CLASS = "com.tencent.mm.ui.widget.cedit.api.MMFlexEditText"
+        private const val EXTRA_GUARD_PUSHED = "hchat_input_hint_guard_pushed"
     }
 
     private data class InputHintBinding(
+        var primaryInput: java.lang.ref.WeakReference<Any>,
         var originalHint: CharSequence?,
         var appliedHint: CharSequence? = null
     )

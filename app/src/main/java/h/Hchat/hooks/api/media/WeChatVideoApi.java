@@ -107,7 +107,7 @@ public final class WeChatVideoApi {
     public boolean canSendSilently() {
         return hostContext != null
                 && dexFinder != null
-                && dexFinder.sendVideoTaskClass != null;
+                && (dexFinder.sendVideoTaskClass != null || dexFinder.sendVideoMethod != null);
     }
 
     public String resolvePathToken(String token) {
@@ -339,25 +339,7 @@ public final class WeChatVideoApi {
     }
 
     private InputStream openVfsInputStream(ClassLoader classLoader, String path) {
-        if (classLoader == null || TextUtils.isEmpty(path)) return null;
-        for (String className : new String[]{"com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6"}) {
-            Class<?> clazz = KavaReflector.loadClass(className, classLoader);
-            if (clazz == null) continue;
-            for (String methodName : new String[]{"E", "F"}) {
-                Method method = KavaReflector.findMethod(clazz, methodName, String.class);
-                Object value = KavaReflector.invoke(method, null, path);
-                if (value instanceof InputStream) return (InputStream) value;
-            }
-            for (Method method : KavaReflector.declaredMethods(clazz)) {
-                if (!Modifier.isStatic(method.getModifiers())) continue;
-                if (method.getReturnType() != InputStream.class) continue;
-                Class<?>[] params = method.getParameterTypes();
-                if (params.length != 1 || params[0] != String.class) continue;
-                Object value = KavaReflector.invoke(method, null, path);
-                if (value instanceof InputStream) return (InputStream) value;
-            }
-        }
-        return null;
+        return WeChatVfsHelper.openRead(dexFinder, classLoader, path);
     }
 
     public boolean send(String talker, String videoPath) {
@@ -384,31 +366,97 @@ public final class WeChatVideoApi {
                 log("发送视频失败: 缩略图不可用");
                 return false;
             }
-            Object task = newTask();
-            if (task == null) return false;
+            int durationSec = videoDurationSeconds(videoPath);
+            if (dexFinder != null && dexFinder.sendVideoTaskClass != null) {
+                Object task = newTask();
+                if (task != null) {
+                    setField(task, "a", null);
+                    setField(task, "b", sendContext());
+                    setField(task, "c", false);
+                    setField(task, "d", 0);
+                    setField(task, "e", durationSec);
+                    setField(task, "f", videoPath);
+                    setField(task, "g", realThumbPath);
+                    setField(task, "h", talker);
+                    setField(task, "i", "");
+                    setField(task, "p", "");
+                    setField(task, "r", "");
+                    setField(task, "s", "");
+                    setField(task, "j", false);
+                    setField(task, "l", false);
+                    setField(task, "m", false);
 
-            setField(task, "a", null);
-            setField(task, "b", sendContext());
-            setField(task, "c", false);
-            setField(task, "d", 0);
-            setField(task, "e", videoDurationSeconds(videoPath));
-            setField(task, "f", videoPath);
-            setField(task, "g", realThumbPath);
-            setField(task, "h", talker);
-            setField(task, "i", "");
-            setField(task, "p", "");
-            setField(task, "r", "");
-            setField(task, "s", "");
-            setField(task, "j", false);
-            setField(task, "l", false);
-            setField(task, "m", false);
-
-            executeTask(task);
-            return true;
+                    executeTask(task);
+                    return true;
+                }
+            }
+            return sendViaSendMsgMgr(talker, videoPath, realThumbPath, durationSec);
         } catch (Throwable e) {
             log("发送视频异常: " + e.getMessage());
             return false;
         }
+    }
+
+    private boolean sendViaSendMsgMgr(String talker, String videoPath, String thumbPath, int durationSec) {
+        Method method = dexFinder != null ? dexFinder.sendVideoMethod : null;
+        if (method == null) {
+            log("发送视频失败: SendMsgMgr视频方法未就绪");
+            return false;
+        }
+        try {
+            Object target = null;
+            if (!KavaReflector.isStatic(method)) {
+                target = WeChatInternalServices.getService(dexFinder, method.getDeclaringClass());
+                if (target == null) {
+                    target = KavaReflector.newInstance(KavaReflector.findConstructor(method.getDeclaringClass()));
+                }
+                if (target == null) {
+                    log("发送视频失败: 无法获取SendMsgMgr实例 " + method.getDeclaringClass().getName());
+                    return false;
+                }
+            }
+            Object[] args = buildSendVideoArgs(method, sendContext(), talker, videoPath, thumbPath, durationSec);
+            KavaReflector.invokeOrThrow(method, target, args);
+            return true;
+        } catch (Throwable e) {
+            log("通过SendMsgMgr发送视频异常: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private Object[] buildSendVideoArgs(Method method,
+                                        Context context,
+                                        String talker,
+                                        String videoPath,
+                                        String thumbPath,
+                                        int durationSec) {
+        Class<?>[] params = method.getParameterTypes();
+        Object[] args = new Object[params.length];
+        for (int i = 0; i < params.length; i++) {
+            Class<?> type = params[i];
+            if (i == 0 && Context.class.isAssignableFrom(type)) {
+                args[i] = context;
+            } else if (i == 1 && type == String.class) {
+                args[i] = talker;
+            } else if (i == 2 && type == String.class) {
+                args[i] = videoPath;
+            } else if (i == 3 && type == String.class) {
+                args[i] = thumbPath;
+            } else if (i == 4 && (type == int.class || type == Integer.class)) {
+                args[i] = 1;
+            } else if (i == 5 && (type == int.class || type == Integer.class)) {
+                args[i] = Math.max(1, durationSec);
+            } else if (type == int.class || type == Integer.class) {
+                args[i] = 0;
+            } else if (type == boolean.class || type == Boolean.class) {
+                args[i] = false;
+            } else if (type == String.class) {
+                args[i] = "";
+            } else {
+                args[i] = null;
+            }
+        }
+        return args;
     }
 
     private void log(String message) {

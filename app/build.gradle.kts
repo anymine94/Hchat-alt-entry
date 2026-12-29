@@ -10,8 +10,8 @@ android {
     namespace = "h.Hchat"
     compileSdk = 37
 
-    val autoVersionCode = System.getenv("HCAT_VERSION_CODE")?.toIntOrNull() ?: 497
-    val autoVersionName = System.getenv("HCAT_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "6.2.3"
+    val autoVersionCode = System.getenv("HCAT_VERSION_CODE")?.toIntOrNull() ?: 498
+    val autoVersionName = System.getenv("HCAT_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "6.2.4"
 
     defaultConfig {
         applicationId = "h.Hchat.v8080"
@@ -71,6 +71,7 @@ android {
             useLegacyPackaging = true
         }
         resources {
+            merges += "META-INF/xposed/*"
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "DebugProbesKt.bin"
             excludes += "META-INF/*.version"
@@ -101,43 +102,45 @@ kotlin {
 
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
+    testImplementation("io.github.libxposed:api:102.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")
     implementation("io.github.billywei01:fastkv:3.0.1")
     implementation(files("libs/dexkit-2.2.0-76551eb-idle.aar"))
-    implementation("com.google.flatbuffers:flatbuffers-java:23.5.26")
+    implementation("com.google.flatbuffers:flatbuffers-java:25.2.10")
     implementation("dev.rikka.ndk.thirdparty:cxx:1.2.0")
     implementation("com.github.REAndroid:ARSCLib:V1.3.8")
-    implementation("io.github.skylot:jadx-dex-input:1.5.5") {
+    implementation("io.github.skylot:jadx-dex-input:1.5.6") {
         exclude(group = "com.google.guava", module = "guava")
     }
-    implementation("com.google.guava:guava:33.5.0-android")
-    implementation("com.android.tools.smali:smali-baksmali:3.0.9")
-    implementation("com.highcapable.kavaref:kavaref-core:1.1.0")
+    implementation("com.google.guava:guava:33.8.0-android")
+    implementation("com.android.tools.smali:smali-baksmali:3.0.10")
+    implementation("com.highcapable.kavaref:kavaref-core:1.2.0")
+    implementation("com.highcapable.kavaref:kavaref-android:1.2.0")
     implementation("com.jakewharton.android.repackaged:dalvik-dx:16.0.1")
-    implementation("com.linkedin.dexmaker:dexmaker:2.28.3")
+    implementation("com.linkedin.dexmaker:dexmaker:2.28.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.alibaba.fastjson2:fastjson2:2.0.61.android8")
+    implementation("com.alibaba.fastjson2:fastjson2:2.0.67.android8")
     implementation(compose.runtime)
     implementation(compose.foundation)
     implementation(compose.ui)
-    implementation("androidx.compose.material3:material3:1.5.0-alpha26")
-    implementation("androidx.lifecycle:lifecycle-runtime:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.savedstate:savedstate:1.2.1")
-    implementation("androidx.navigationevent:navigationevent:1.1.2")
-    implementation("androidx.navigationevent:navigationevent-compose:1.1.2")
-    implementation(files("libs/miuix-ui-android-0.9.4.aar"))
-    implementation(files("libs/miuix-core-android-0.9.4.aar"))
-    implementation(files("libs/miuix-squircle-android-0.9.4.aar"))
-    implementation(files("libs/miuix-preference-android-0.9.4.aar"))
-    implementation(files("libs/miuix-icons-android-0.9.4.aar"))
-    implementation(files("libs/miuix-nav-android-0.9.4.aar"))
-    implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
-    implementation(files("libs/miuix-blur-android-0.9.4.aar"))
-    implementation(files("libs/miuix-shader-android-0.9.4.aar"))
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.lifecycle:lifecycle-runtime:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.savedstate:savedstate:1.5.0")
+    implementation("androidx.navigationevent:navigationevent:1.2.0")
+    implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
+    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-core:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-squircle:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-nav:0.9.4")
+    implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    implementation("top.yukonga.miuix.kmp:miuix-blur:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-shader:0.9.4")
     // Termux 终端（GPLv3，LSPilot 同款）：terminal-view 依赖 terminal-emulator
     implementation(files("libs/terminal-emulator-0.118.0.aar"))
     implementation(files("libs/terminal-view-0.118.0.aar"))

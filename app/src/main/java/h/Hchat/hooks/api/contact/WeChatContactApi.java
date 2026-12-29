@@ -1058,6 +1058,9 @@ public final class WeChatContactApi {
     }
 
     private boolean sendAddContactLabel(String labelName) {
+        if (dexFinder != null && dexFinder.addContactLabelCtorString == null) {
+            dexFinder.resolveContactLabelNetworkApi();
+        }
         Constructor<?> ctor = dexFinder != null ? dexFinder.addContactLabelCtorString : null;
         if (ctor == null || networkDispatcher == null || dexFinder == null) {
             log("增加联系人标签失败: 网络API未就绪");
@@ -1078,6 +1081,10 @@ public final class WeChatContactApi {
     private boolean sendModifyContactLabelList(String username, String labelIdsValue) {
         if (sendModifyContactLabelListByPb(username, labelIdsValue)) {
             return true;
+        }
+        if (dexFinder != null && (dexFinder.modifyContactLabelListCtor == null
+                || dexFinder.modifyContactLabelItemClass == null)) {
+            dexFinder.resolveContactLabelNetworkApi();
         }
         Constructor<?> ctor = dexFinder != null ? dexFinder.modifyContactLabelListCtor : null;
         if (ctor == null || networkDispatcher == null || dexFinder == null) {
@@ -1168,6 +1175,10 @@ public final class WeChatContactApi {
     private Class<?> resolveModifyContactLabelItemClass(Constructor<?> sceneCtor) {
         Class<?> cached = modifyContactLabelItemClass;
         if (cached != null) return cached;
+        if (dexFinder != null && dexFinder.modifyContactLabelItemClass != null) {
+            modifyContactLabelItemClass = dexFinder.modifyContactLabelItemClass;
+            return modifyContactLabelItemClass;
+        }
         if (sceneCtor == null) return null;
         try {
             Object scene = KavaReflector.newInstance(sceneCtor, new LinkedList<>());
@@ -1186,6 +1197,13 @@ public final class WeChatContactApi {
                 if (usernameField.getType() != String.class || labelIdsField.getType() != String.class) continue;
                 modifyContactLabelItemClass = itemClass;
                 return modifyContactLabelItemClass;
+            }
+            if (dexFinder != null) {
+                Class<?> fromDex = dexFinder.findModifyContactLabelItemClass(requestPb.getClass());
+                if (fromDex != null) {
+                    modifyContactLabelItemClass = fromDex;
+                    return modifyContactLabelItemClass;
+                }
             }
         } catch (Throwable e) {
             log("解析标签请求项类型失败: " + e.getMessage());
@@ -1259,7 +1277,10 @@ public final class WeChatContactApi {
     private void installNetworkHook() {
         if (networkHookInstalled || networkDispatcher == null || dexFinder == null) return;
         if (dexFinder.netQueueClass == null && dexFinder.netQueueCandidateClasses.isEmpty()) return;
-        networkDispatcher.hookNetworkQueue(dexFinder.netQueueClass, dexFinder.netQueueCandidateClasses);
+        networkDispatcher.hookNetworkQueue(
+                dexFinder.netQueueClass,
+                dexFinder.netQueueCandidateClasses,
+                dexFinder.mmKernelClass);
         networkHookInstalled = true;
     }
 

@@ -12,12 +12,16 @@ import java.lang.reflect.Method
 object WeChatInternalServices {
     @JvmStatic
     fun getService(dexFinder: DexFinder?, owner: Class<*>?): Any? {
-        if (dexFinder == null || dexFinder.serviceGetterMethod == null || owner == null) {
+        if (dexFinder == null || owner == null) {
             return null
         }
-        val direct = getByClass(dexFinder.serviceGetterMethod, owner, owner)
-        if (direct != null) return direct
-        return getByInterfaces(dexFinder.serviceGetterMethod, owner, owner, HashSet())
+        for (getter in listOfNotNull(dexFinder.serviceGetterMethod, dexFinder.kernelServiceGetterMethod)) {
+            val direct = getByClass(getter, owner, owner)
+            if (direct != null) return direct
+            val byInterface = getByInterfaces(getter, owner, owner, HashSet())
+            if (byInterface != null) return byInterface
+        }
+        return null
     }
 
     private fun getByInterfaces(

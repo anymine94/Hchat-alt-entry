@@ -171,24 +171,11 @@ internal class ChatLivePhotoResolver(
     }
 
     private fun openVfsInputStream(path: String): InputStream? {
-        for (className in arrayOf("com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, context.hostClassLoader()) ?: continue
-            for (methodName in arrayOf("E", "F")) {
-                val method = KavaReflector.findMethod(clazz, methodName, String::class.java)
-                    ?: continue
-                if (!Modifier.isStatic(method.modifiers)) continue
-                (KavaReflector.invoke(method, null, path) as? InputStream)?.let { return it }
-            }
-            val method = KavaReflector.declaredMethods(clazz).firstOrNull { candidate ->
-                val types = candidate.parameterTypes
-                Modifier.isStatic(candidate.modifiers) &&
-                    candidate.returnType == InputStream::class.java &&
-                    types.size == 1 &&
-                    types[0] == String::class.java
-            } ?: continue
-            (KavaReflector.invoke(method, null, path) as? InputStream)?.let { return it }
-        }
-        return null
+        return h.Hchat.hooks.api.media.WeChatVfsHelper.openRead(
+            context.dexFinder(),
+            context.hostClassLoader(),
+            path
+        )
     }
 
     private fun videoMetadata(path: String): ChatLivePhotoVideoMetadata? {

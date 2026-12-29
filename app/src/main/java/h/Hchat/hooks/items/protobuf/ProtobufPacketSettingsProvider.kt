@@ -6,6 +6,6 @@ import h.Hchat.ui.SimpleFeatureSettingsProvider
 class ProtobufPacketSettingsProvider : SimpleFeatureSettingsProvider(
     ProtobufPacketFeature.ID,
     "Protobuf",
-    "抓包和自定义发包",
+    "抓包、自定义发包和定时发包",
     FeatureSettingsProvider.CATEGORY_ENTERTAINMENT
 )

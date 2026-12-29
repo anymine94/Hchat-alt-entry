@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.swipequote
 
+import h.Hchat.hooks.core.MethodHook
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -18,7 +19,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
 import android.widget.EditText
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
@@ -144,7 +144,7 @@ private class SwipeQuoteAdapter(
         if (Modifier.isAbstract(method.modifiers) || method.declaringClass.isInterface) return false
         if (!repeatMenuHookedMethods.add(method)) return true
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (menuCreate) addRepeatMenu(param)
                 }
@@ -161,7 +161,7 @@ private class SwipeQuoteAdapter(
         }
     }
 
-    private fun addRepeatMenu(param: XC_MethodHook.MethodHookParam) {
+    private fun addRepeatMenu(param: MethodHook.MethodHookParam) {
         clearRepeatMenuTargets()
         if (!isRepeatMenuEnabled()) return
         val args = param.args ?: return
@@ -179,7 +179,7 @@ private class SwipeQuoteAdapter(
         repeatMenuTargetsByGroup[menuItem.groupId] = target
     }
 
-    private fun handleRepeatMenuClick(param: XC_MethodHook.MethodHookParam) {
+    private fun handleRepeatMenuClick(param: MethodHook.MethodHookParam) {
         val menuItem = param.args?.firstNotNullOfOrNull { it as? MenuItem } ?: return
         if (menuItem.itemId != MENU_REPEAT_ID) return
         val target = consumeRepeatMenuTarget(menuItem)
@@ -334,7 +334,7 @@ private class SwipeQuoteAdapter(
             return false
         }
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     bindMessageRoot(param)
                 }
@@ -371,7 +371,7 @@ private class SwipeQuoteAdapter(
         val onAttached = KavaReflector.findMethodRecursive(footerClass, "onAttachedToWindow") ?: return false
         val onDetached = KavaReflector.findMethodRecursive(footerClass, "onDetachedFromWindow")
         return runCatching {
-            HookRegistry.get().hook(onAttached, object : XC_MethodHook() {
+            HookRegistry.get().hook(onAttached, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val footer = param.thisObject
                     if (footer is View) {
@@ -380,7 +380,7 @@ private class SwipeQuoteAdapter(
                 }
             })
             if (onDetached != null) {
-                HookRegistry.get().hook(onDetached, object : XC_MethodHook() {
+                HookRegistry.get().hook(onDetached, object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (lastFooterRef.get() === param.thisObject) {
                             lastFooterRef = WeakReference(null)
@@ -403,7 +403,7 @@ private class SwipeQuoteAdapter(
         for (method in methods) {
             val accessible = KavaReflector.accessible(method) ?: continue
             runCatching {
-                HookRegistry.get().hook(accessible, object : XC_MethodHook() {
+                HookRegistry.get().hook(accessible, object : MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val activity = param.thisObject as? android.app.Activity ?: return
                         if (!activity.intent.getBooleanExtra(EXTRA_HCHAT_SILENT_REPEAT, false)) return
@@ -472,7 +472,7 @@ private class SwipeQuoteAdapter(
             MotionEvent::class.java
         )?.takeIf { it.declaringClass.name == recyclerViewClass.name } ?: return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val view = param.thisObject as? View ?: return
                     val event = param.args?.getOrNull(0) as? MotionEvent ?: return
@@ -496,7 +496,7 @@ private class SwipeQuoteAdapter(
         }
     }
 
-    private fun bindMessageRoot(param: XC_MethodHook.MethodHookParam) {
+    private fun bindMessageRoot(param: MethodHook.MethodHookParam) {
         val args = param.args ?: return
         if (args.size < 2) return
         val holder = args[0] ?: return
@@ -533,7 +533,13 @@ private class SwipeQuoteAdapter(
         // would clear the state before RecyclerView dispatches it to itself.
         if (fromIntercept &&
             (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
-        ) return state.dragging
+        ) {
+            if (!state.dragging) {
+                state.hit = null
+                state.tracking = false
+            }
+            return state.dragging
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resetSwipeVisual(state)
@@ -560,6 +566,7 @@ private class SwipeQuoteAdapter(
                 if (!state.dragging && abs(dy) > dp(32f) && abs(dy) > abs(dx) * 1.2f) {
                     resetSwipeVisual(state)
                     state.tracking = false
+                    state.hit = null
                     return false
                 }
                 if (!state.dragging) {
@@ -593,7 +600,7 @@ private class SwipeQuoteAdapter(
                 val activeHit = state.hit ?: hit
                 val triggered = if (event.actionMasked == MotionEvent.ACTION_UP && state.armed && activeHit != null) {
                     when (state.direction) {
-                        SwipeDirection.LEFT_QUOTE -> showNativeQuote(activeHit.row, activeHit.target)
+                        SwipeDirection.LEFT_QUOTE -> activeHit.row?.let { showNativeQuote(it, activeHit.target) } == true
                         SwipeDirection.RIGHT_REPEAT -> repeatNativeMessage(activeHit.target)
                         SwipeDirection.NONE -> false
                     }
@@ -620,7 +627,7 @@ private class SwipeQuoteAdapter(
     }
 
     private fun updateSwipeVisual(state: TouchState, hit: QuoteHit, drag: Float) {
-        val row = hit.row
+        val row = hit.row ?: return
         if (state.visualRow !== row) {
             resetSwipeVisual(state)
             state.visualRow = row
@@ -1574,9 +1581,19 @@ private class SwipeQuoteAdapter(
         }
     }
 
-    private data class QuoteHit(val row: View, val target: QuoteTarget)
+    private class QuoteHit(row: View, val target: QuoteTarget) {
+        private val rowRef = WeakReference(row)
+        val row: View? get() = rowRef.get()
+    }
 
-    private data class QuoteTarget(val talker: String, val msgId: Long, val nativeMessage: Any?)
+    private class QuoteTarget(
+        val talker: String,
+        val msgId: Long,
+        nativeMessage: Any?
+    ) {
+        private val nativeMessageRef = nativeMessage?.let(::WeakReference)
+        val nativeMessage: Any? get() = nativeMessageRef?.get()
+    }
 
     private data class RepeatMessageSelection(
         val message: WeChatMessage,
@@ -1594,7 +1611,12 @@ private class SwipeQuoteAdapter(
         var downX = 0f
         var downY = 0f
         var hit: QuoteHit? = null
-        var visualRow: View? = null
+        private var visualRowRef: WeakReference<View>? = null
+        var visualRow: View?
+            get() = visualRowRef?.get()
+            set(value) {
+                visualRowRef = value?.let(::WeakReference)
+            }
         var startTranslationX = 0f
         var direction = SwipeDirection.NONE
         var tracking = false

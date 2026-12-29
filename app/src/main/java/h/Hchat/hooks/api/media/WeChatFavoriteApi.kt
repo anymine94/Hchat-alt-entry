@@ -498,6 +498,7 @@ class WeChatFavoriteApi(
         val title = when (type) {
             1 -> nativeText(proto, "s")
             5 -> nativeText(KavaReflector.readField(proto, "j"), "d")
+                .ifBlank { nativeText(KavaReflector.readField(proto, "m"), "d") }
             6 -> nativeText(proto, "o").ifBlank {
                 nativeText(KavaReflector.readField(proto, "h"), "o", "j")
             }
@@ -510,7 +511,7 @@ class WeChatFavoriteApi(
             }
             17, 18 -> nativeText(data, "d", "f")
             20 -> nativeText(KavaReflector.readField(proto, "M"), "v", "f")
-            24 -> nativeText(KavaReflector.readField(proto, "P"), "j", "i", "g")
+            24 -> nativeText(KavaReflector.readField(proto, "P"), "j", "m", "i", "g")
             else -> nativeText(data, "d", "f")
         }
         return sanitizeSnippet(title)

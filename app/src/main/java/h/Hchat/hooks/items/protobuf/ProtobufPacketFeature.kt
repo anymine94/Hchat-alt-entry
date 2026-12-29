@@ -7,6 +7,11 @@ import h.Hchat.hooks.core.FeatureContext
 import h.Hchat.preferences.HchatStorage
 
 class ProtobufPacketFeature : BaseFeature() {
+    @Volatile
+    private var installedHook: ProtobufPacketHook? = null
+    @Volatile
+    private var scheduler: ProtobufPacketScheduler? = null
+
     override fun featureId(): String = ID
 
     override fun name(): String = "Protobuf"
@@ -16,13 +21,30 @@ class ProtobufPacketFeature : BaseFeature() {
     }
 
     override fun onFeatureInstall(context: FeatureContext) {
+        if (scheduler == null) {
+            scheduler = ProtobufPacketScheduler(context.hostContext()).also {
+                ProtobufPacketSchedulerCoordinator.attach(it)
+                it.start()
+            }
+        }
         scheduleInstall(context)
         subscribe(Events.DexReady::class.java) {
             scheduleInstall(context)
         }
     }
 
+    @Synchronized
+    override fun onFeatureDestroy(context: FeatureContext) {
+        DexInstallScheduler.cancel(ID)
+        ProtobufPacketRuntime.uninstall(installedHook)
+        installedHook = null
+        ProtobufPacketSchedulerCoordinator.detach(scheduler)
+        scheduler?.shutdown()
+        scheduler = null
+    }
+
     private fun scheduleInstall(context: FeatureContext) {
+        val currentScheduler = scheduler ?: return
         DexInstallScheduler.schedule(ID, name(), stage = DexInstallScheduler.Stage.WARMUP) {
             try {
                 val prefs = HchatStorage.preferences(context.hostContext(), ProtobufPacketSettings.PREFS_NAME)
@@ -32,9 +54,13 @@ class ProtobufPacketFeature : BaseFeature() {
                     prefs,
                     ProtobufPacketFileLogger(context.hostContext())
                 )
-                val ok = hook.install()
-                if (ok) ProtobufPacketRuntime.install(hook)
-                ok
+                synchronized(this) {
+                    if (scheduler !== currentScheduler || installedHook != null) return@schedule true
+                    ProtobufPacketRuntime.install(hook)
+                    installedHook = hook
+                }
+                currentScheduler.reload()
+                true
             } catch (e: Throwable) {
                 logError("Protobuf 安装失败", e)
                 false

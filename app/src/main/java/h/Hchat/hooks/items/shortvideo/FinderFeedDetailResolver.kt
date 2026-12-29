@@ -1,7 +1,7 @@
 package h.Hchat.hooks.items.shortvideo
 
+import h.Hchat.hooks.core.MethodHook
 import android.os.Looper
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.FeatureContext
@@ -74,7 +74,12 @@ internal class FinderFeedDetailResolver private constructor(
             return null
         }
         return request.finderObject?.also {
-            cache[cacheKey] = CachedFeed(it, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            if (cache.size >= 64) {
+                cache.entries.removeIf { entry -> now - entry.value.savedAt >= CACHE_TTL_MS }
+                if (cache.size >= 64) cache.clear()
+            }
+            cache[cacheKey] = CachedFeed(it, now)
         }
     }
 
@@ -249,7 +254,7 @@ internal class FinderFeedDetailResolver private constructor(
         private fun installCallbackHook(method: Method): Boolean {
             if (!hookedCallbacks.add(method)) return true
             return runCatching {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
+                HookRegistry.get().hook(method, object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val scene = param.thisObject ?: return
                         val request = pending.remove(scene) ?: return

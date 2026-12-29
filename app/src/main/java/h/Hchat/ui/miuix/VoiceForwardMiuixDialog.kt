@@ -352,8 +352,6 @@ object VoiceForwardMiuixDialog {
                 title = title,
                 onDismissRequest = close,
                 content = {
-                    var query by remember(contacts) { mutableStateOf("") }
-                    var filter by remember(contacts) { mutableStateOf(ContactFilter.ALL) }
                     var selectedLabel by remember(contacts) { mutableStateOf("") }
                     var selectedConversationGroupId by remember(contacts) { mutableStateOf("") }
                     var selectedIds by remember(contacts, initialSelectedIds, singleSelection) {
@@ -377,6 +375,9 @@ object VoiceForwardMiuixDialog {
                             if (conversationGroups.isNotEmpty()) add(ContactFilter.CHAT_GROUPS)
                         }
                     }
+                    val tabs = remember(contacts, filters) { SettingsTabsState(filters.map { it.label }) }
+                    val filter = filters[tabs.selectedIndex]
+                    var query by rememberTabSearch(tabs)
                     LaunchedEffect(filter, labelNames, conversationGroups) {
                         if (filter == ContactFilter.LABELS && selectedLabel.isBlank()) {
                             selectedLabel = labelNames.firstOrNull().orEmpty()
@@ -402,7 +403,7 @@ object VoiceForwardMiuixDialog {
                                 ?.contains(contact.id) == true
                         }
                         typeMatched && contact.matchesSearch(lower)
-                    }
+                    }.selectedFirst { it.id in initialSelectedIds }
                     val visibleIds = visible.map { it.id }.toSet()
                     val visibleAllSelected = visibleIds.isNotEmpty() && visibleIds.all { selectedIds.contains(it) }
                     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
@@ -416,16 +417,7 @@ object VoiceForwardMiuixDialog {
                             .fillMaxWidth()
                             .heightIn(max = dialogMaxHeight)
                     ) {
-                        ContactFilterRow(
-                            filters = filters,
-                            selected = filter,
-                            onSelected = {
-                                filter = it
-                                if (it == ContactFilter.LABELS && selectedLabel.isBlank()) {
-                                    selectedLabel = labelNames.firstOrNull().orEmpty()
-                                }
-                            }
-                        )
+                        SettingsTabRow(tabs)
                         if (filter == ContactFilter.LABELS) {
                             LabelFilterRow(
                                 labels = labelNames,
@@ -463,7 +455,7 @@ object VoiceForwardMiuixDialog {
                                     textAlign = TextAlign.Center
                                 )
                             } else {
-                                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                                LazyColumn(modifier = Modifier.fillMaxWidth(), state = tabs.listState) {
                                     items(visible, key = { it.id }) { contact ->
                                         ContactRow(contact, selected = selectedIds.contains(contact.id)) {
                                             selectedIds = if (selectedIds.contains(contact.id)) {
@@ -1637,45 +1629,6 @@ object VoiceForwardMiuixDialog {
                 state = if (selected) ToggleableState.On else ToggleableState.Off,
                 onClick = null
             )
-        }
-    }
-
-    @Composable
-    private fun ContactFilterRow(
-        filters: List<ContactFilter>,
-        selected: ContactFilter,
-        onSelected: (ContactFilter) -> Unit
-    ) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(filters, key = { it.name }) { item ->
-                val active = item == selected
-                Box(
-                    modifier = Modifier
-                        .widthIn(min = 54.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (active) {
-                                MiuixTheme.colorScheme.primary
-                            } else {
-                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                            }
-                        )
-                        .clickable { onSelected(item) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = item.label,
-                        color = if (active) Color.White else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 14.sp,
-                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    )
-                }
-            }
         }
     }
 

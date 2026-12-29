@@ -1,12 +1,12 @@
 package h.Hchat.hooks.items.grouplabel
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import android.view.ContextMenu
 import android.view.MenuItem
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.event.Events
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.core.BaseFeature
@@ -21,6 +21,7 @@ import h.Hchat.hooks.items.quickcontactedit.ConversationMenuLocator
 import h.Hchat.preferences.HchatStorage
 import h.Hchat.ui.miuix.VoiceForwardMiuixDialog
 import h.Hchat.utils.KavaReflector
+import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.Collections
@@ -73,13 +74,21 @@ private class QuickGroupChatLabelRuntime(
         val talker: String
     )
 
+    private class WeakMenuTarget(
+        activity: Activity,
+        val talker: String
+    ) {
+        private val activityRef = WeakReference(activity)
+        fun resolve(): MenuTarget? = activityRef.get()?.let { MenuTarget(it, talker) }
+    }
+
     private val prefs = HchatStorage.preferences(
         context.hostContext(),
         QuickGroupChatLabelSettings.PREFS_NAME
     )
     private val main = Handler(Looper.getMainLooper())
     private val hookedMethods = ConcurrentHashMap.newKeySet<Method>()
-    private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, MenuTarget>())
+    private val bindings = Collections.synchronizedMap(WeakHashMap<MenuItem, WeakMenuTarget>())
     private val conversationMenuExtension = object : ConversationMenuExtension {
         override val itemId: Int = MENU_ITEM_ID
         override val order: Int = 105
@@ -102,7 +111,7 @@ private class QuickGroupChatLabelRuntime(
     @Synchronized
     fun installConversationMenuHook(): Boolean {
         val create = ConversationMenuLocator.menuCreateMethod(context, logger) ?: return false
-        return hook(create, object : XC_MethodHook() {
+        return hook(create, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 addMenuItem(param)
             }
@@ -114,16 +123,17 @@ private class QuickGroupChatLabelRuntime(
         bindings.clear()
     }
 
-    private fun addMenuItem(param: XC_MethodHook.MethodHookParam) {
+    private fun addMenuItem(param: MethodHook.MethodHookParam) {
         if (!enabled()) return
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
         if (!installMenuClickHook(param.thisObject)) return
         val target = resolveTarget(param.thisObject) ?: return
         menu.removeItem(MENU_ITEM_ID)
+        bindings.clear()
         val groupId = runCatching { menu.getItem(0).groupId }.getOrDefault(0)
         val item = menu.add(groupId, MENU_ITEM_ID, 0, MENU_TITLE)
         moveMenuItemToFront(menu, item)
-        bindings[item] = target
+        bindings[item] = WeakMenuTarget(target.activity, target.talker)
     }
 
     private fun installMenuClickHook(listener: Any?): Boolean {
@@ -144,11 +154,11 @@ private class QuickGroupChatLabelRuntime(
                 candidate.returnType == Void.TYPE &&
                     candidate.declaringClass.name.startsWith("com.tencent.mm.ui.conversation.")
             } ?: return false
-        return hook(method, object : XC_MethodHook() {
+        return hook(method, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val item = param.args?.getOrNull(0) as? MenuItem ?: return
                 if (item.itemId != MENU_ITEM_ID) return
-                val target = bindings.remove(item) ?: return
+                val target = bindings.remove(item)?.resolve() ?: return
                 param.result = null
                 main.post { showLabelActions(target) }
             }
@@ -340,7 +350,7 @@ private class QuickGroupChatLabelRuntime(
         }
     }
 
-    private fun hook(method: Method, callback: XC_MethodHook): Boolean {
+    private fun hook(method: Method, callback: MethodHook): Boolean {
         if (Modifier.isAbstract(method.modifiers) || method.declaringClass.isInterface) return false
         if (!hookedMethods.add(method)) return true
         return runCatching {

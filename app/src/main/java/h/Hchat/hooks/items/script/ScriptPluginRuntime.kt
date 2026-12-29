@@ -9,11 +9,10 @@ import android.os.Process
 import android.os.SystemClock
 import android.system.Os
 import android.widget.Toast
-import h.Hchat.hooks.items.script.engine.RustScriptInterpreter as Interpreter
-import h.Hchat.hooks.items.script.engine.RustScriptLibrary
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import bsh.Interpreter
+import h.Hchat.hooks.core.MethodHook
+import h.Hchat.hooks.items.script.compat.installLegacyHooks
+import io.github.libxposed.api.XposedInterface
 import dalvik.system.DexClassLoader
 import h.Hchat.BuildConfig
 import h.Hchat.dexkit.DexBridgeHolder
@@ -21,6 +20,7 @@ import h.Hchat.dexkit.DexFinder
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.runtime.WeChatVersionApi
 import h.Hchat.hooks.core.FeatureContext
+import h.Hchat.hooks.core.HookRegistry
 import h.Hchat.hooks.items.protobuf.ProtobufPacketRuntime
 import h.Hchat.hooks.items.shortvideo.FinderMediaDownloadSupport
 import h.Hchat.preferences.HchatStorage
@@ -255,7 +255,6 @@ object ScriptPluginRuntime {
     fun install(context: FeatureContext) {
         val hostAppContext = context.hostContext().applicationContext ?: context.hostContext()
         appContext = hostAppContext
-        RustScriptLibrary.prepare(hostAppContext)
         runtimeProcess = PROCESS_MAIN
         runtimeProcessName = hostAppContext.packageName
         val currentBridge = ScriptPluginBridge.from(context)
@@ -277,8 +276,8 @@ object ScriptPluginRuntime {
         // 没有“已启用且声明 appbrand”的插件时，小程序进程不分配脚本桥、不启动加载线程。
         if (!hasEnabledAppBrandPlugin(hostAppContext)) return
         if (!initialLoadStarted.compareAndSet(false, true)) return
+        HookRegistry.get().preventHotReload("小程序脚本运行时已启动")
         appContext = hostAppContext
-        RustScriptLibrary.prepare(hostAppContext)
         runtimeProcess = PROCESS_APPBRAND
         runtimeProcessName = processName.orEmpty()
         val currentBridge = ScriptPluginBridge(
@@ -1541,7 +1540,6 @@ object ScriptPluginRuntime {
         if (forceReload) unloadPlugin(plugin.id)
         if (loadedPlugins.containsKey(plugin.id)) return Result.success(Unit)
         var pendingWaBridge: ScriptWaBridge? = null
-        var pendingInterpreter: Interpreter? = null
         return runCatching {
             val prefs = HchatStorage.preferences(context, ScriptPluginSettings.PREFS_NAME)
             if (!prefs.getBoolean(ScriptPluginSettings.KEY_ENABLE, ScriptPluginSettings.DEFAULT_ENABLE)) {
@@ -1554,7 +1552,6 @@ object ScriptPluginRuntime {
             pendingWaBridge = waBridge
             waBridge.bindPluginLog(plugin.name, plugin.dir)
             val interpreter = newInterpreter(currentBridge, plugin, waBridge)
-            pendingInterpreter = interpreter
             withInterpreterLock(interpreter) {
                 interpreter.source(plugin.mainFile.absolutePath)
             }
@@ -1590,7 +1587,6 @@ object ScriptPluginRuntime {
             notifyPluginCatalogChanged()
         }.onFailure {
             pendingWaBridge?.dispose()
-            pendingInterpreter?.let { closeInterpreter(it, plugin.id) }
             loadedPlugins.remove(plugin.id)
             if (!hasHandleMsgCallbacks()) ScriptMessageHook.clearPendingMessages()
             updateProtobufPacketListener()
@@ -1613,10 +1609,11 @@ object ScriptPluginRuntime {
         }.onFailure {
             h.Hchat.utils.HLog.e("$TAG 插件卸载回调失败: ${loaded.plugin.name} ${it.message}", it)
         }
-        try {
-            bridge?.unhookPlugin(pluginId)
-        } finally {
-            closeInterpreter(loaded.interpreter, pluginId)
+        bridge?.unhookPlugin(pluginId)
+        runCatching {
+            withInterpreterLock(loaded.interpreter) {
+                loaded.interpreter.nameSpace?.clear()
+            }
         }
         notifyPluginCatalogChanged()
         return Result.success(Unit)
@@ -1627,6 +1624,21 @@ object ScriptPluginRuntime {
         snsPrepareCancellations.forEach { (taskId, canceled) ->
             if (taskId.startsWith(prefix)) canceled.set(true)
         }
+    }
+
+    @Synchronized
+    fun destroyForHotReload() {
+        runCatching { unloadAllPlugins() }
+        runCatching {
+            scriptRootObserver?.stopWatching()
+            scriptRootObserver = null
+        }
+        val observers = pluginDirObservers.values.toList()
+        pluginDirObservers.clear()
+        observers.forEach { runCatching { it.stopWatching() } }
+        val tasks = reloadTasks.values.toList()
+        reloadTasks.clear()
+        tasks.forEach { mainHandler.removeCallbacks(it) }
     }
 
     @Synchronized
@@ -1660,19 +1672,7 @@ object ScriptPluginRuntime {
         val hostVerName = version?.versionName.orEmpty()
         val hostVerCode = version?.versionCode ?: 0L
         val hostVerClient = version?.clientVersion.orEmpty()
-        RustScriptLibrary.prepare(currentBridge.hostContext)
-        val interpreter = Interpreter()
-        return try { interpreter.apply {
-            setCallbackErrorHandler { method, error ->
-                h.Hchat.utils.HLog.e("$TAG [${plugin.name}] 脚本回调失败: $method", error)
-                runCatching {
-                    val trace = java.io.StringWriter()
-                    error.printStackTrace(java.io.PrintWriter(trace))
-                    File(plugin.dir, "log.txt").appendText("\nERROR 脚本回调失败: $method\n$trace\n")
-                }.onFailure {
-                    h.Hchat.utils.HLog.e("$TAG 写入脚本回调错误失败: ${plugin.name}", it)
-                }
-            }
+        return Interpreter().apply {
             addClassLoader(currentBridge.classLoader)
             set("context", currentBridge.hostContext)
             set("hostContext", currentBridge.hostContext)
@@ -1697,6 +1697,9 @@ object ScriptPluginRuntime {
             set("hostVerClient", hostVerClient)
             set("moduleVer", BuildConfig.VERSION_NAME)
             set("bridge", currentBridge)
+            val hooks = currentBridge.hooks(plugin.id)
+            set("__hchat_hooks", hooks)
+            installLegacyHooks(hooks, currentBridge.classLoader)
             set("wa", waBridge)
             set("waBridge", waBridge)
             set("audio", audioBridge)
@@ -1711,9 +1714,8 @@ object ScriptPluginRuntime {
             set("dexFinder", currentBridge.dexKit?.holder()?.dexFinder)
             set("dexBridgeHolder", currentBridge.dexKit?.holder())
             set("WeChatApisClass", WeChatApis::class.java)
-            set("XposedBridgeClass", XposedBridge::class.java)
-            set("XposedHelpersClass", XposedHelpers::class.java)
-            set("XC_MethodHookClass", XC_MethodHook::class.java)
+            set("XposedInterfaceClass", XposedInterface::class.java)
+            set("MethodHookClass", MethodHook::class.java)
             set("DexKitBridgeClass", DexKitBridge::class.java)
             set("DexFinderClass", DexFinder::class.java)
             set("DexBridgeHolderClass", DexBridgeHolder::class.java)
@@ -1728,9 +1730,8 @@ object ScriptPluginRuntime {
             set("startedAt", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
             eval(
                 """
-                import de.robv.android.xposed.XC_MethodHook;
-                import de.robv.android.xposed.XposedBridge;
-                import de.robv.android.xposed.XposedHelpers;
+                import h.Hchat.hooks.core.MethodHook;
+                import io.github.libxposed.api.XposedInterface;
                 import h.Hchat.dexkit.DexBridgeHolder;
                 import h.Hchat.dexkit.DexFinder;
                 import h.Hchat.hooks.api.core.WeChatApis;
@@ -1818,10 +1819,21 @@ object ScriptPluginRuntime {
                 Object createInstance(Object instance, int paramCount, Object[] params) { return bridge.createInstance(instance, paramCount, params); }
                 Object getField(Object instance, String fieldName) { return bridge.getField(instance, fieldName); }
                 void setField(Object instance, String fieldName, Object value) { bridge.setField(instance, fieldName, value); }
-                Object hookBefore(Member member, Consumer callback) { return bridge.hookBefore(pluginId, member, callback); }
-                Object hookAfter(Member member, Consumer callback) { return bridge.hookAfter(pluginId, member, callback); }
-                Object hookReplace(Member member, Function callback) { return bridge.hookReplace(pluginId, member, callback); }
-                void unhook(Object handle) { bridge.unhook(pluginId, handle); }
+                Object hookBefore(Member member, Consumer callback) { return __hchat_hooks.hookBefore(member, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Object hookBefore(Member member, int priority, Consumer callback) { return __hchat_hooks.hookBefore(member, priority, callback); }
+                Object hookAfter(Member member, Consumer callback) { return __hchat_hooks.hookAfter(member, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Object hookAfter(Member member, int priority, Consumer callback) { return __hchat_hooks.hookAfter(member, priority, callback); }
+                Object hookReplace(Member member, Function callback) { return __hchat_hooks.hookReplace(member, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Object hookReplace(Member member, int priority, Function callback) { return __hchat_hooks.hookReplace(member, priority, callback); }
+                Object hookIntercept(Member member, Function callback) { return __hchat_hooks.hookIntercept(member, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Object hookIntercept(Member member, int priority, Function callback) { return __hchat_hooks.hookIntercept(member, priority, callback); }
+                Set hookAllMethods(Class owner, String name, Function callback) { return __hchat_hooks.hookAllMethods(owner, name, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Set hookAllMethods(Class owner, String name, int priority, Function callback) { return __hchat_hooks.hookAllMethods(owner, name, priority, callback); }
+                Set hookAllConstructors(Class owner, Function callback) { return __hchat_hooks.hookAllConstructors(owner, XposedInterface.PRIORITY_DEFAULT, callback); }
+                Set hookAllConstructors(Class owner, int priority, Function callback) { return __hchat_hooks.hookAllConstructors(owner, priority, callback); }
+                Object invokeOrigin(Member member, Object receiver, Object[] args) { return __hchat_hooks.invokeOrigin(member, receiver, args); }
+                boolean deoptimize(Member member) { return __hchat_hooks.deoptimize(member); }
+                void unhook(Object handle) { __hchat_hooks.unhook(handle); }
                 void reloadPlugin() { __hchat_runtime.reloadPluginAsync(hostContext, pluginId); }
                 String compileSnapshot(String path) { return __hchat_runtime.compileSnapshot(pluginId, pluginDirFile, __hchat_interpreter, path); }
                 Object evalSnapshot(String path) { return __hchat_runtime.evalSnapshot(pluginId, pluginDirFile, __hchat_interpreter, path); }
@@ -2085,9 +2097,6 @@ object ScriptPluginRuntime {
                 void downloadFinderMedia(Object finderFeedOrMessage, int mediaIndex, String savePath, PluginCallBack.DownloadCallback callback) { wa.downloadFinderMedia(finderFeedOrMessage, mediaIndex, savePath, callback); }
             """.trimIndent()
             )
-        } } catch (error: Throwable) {
-            closeInterpreter(interpreter, plugin.id)
-            throw error
         }
     }
 
@@ -2147,16 +2156,18 @@ object ScriptPluginRuntime {
     }
 
     private fun callLifecycle(interpreter: Interpreter, name: String) {
-        withInterpreterLock(interpreter) {
-            if (name in interpreter.methods()) interpreter.eval("$name();")
-        }
-    }
-
-    private fun closeInterpreter(interpreter: Interpreter, pluginId: String) {
         runCatching {
-            interpreter.close()
+            withInterpreterLock(interpreter) {
+                interpreter.eval("$name();")
+            }
         }.onFailure {
-            h.Hchat.utils.HLog.e("$TAG 释放 Rust 脚本引擎失败: $pluginId", it)
+            val message = it.message.orEmpty()
+            if (!message.contains("Command not found", ignoreCase = true)
+                && !message.contains("undefined", ignoreCase = true)
+                && !message.contains("not found", ignoreCase = true)
+            ) {
+                throw it
+            }
         }
     }
 
@@ -2476,7 +2487,7 @@ object ScriptPluginRuntime {
 
     private fun detectCallbacks(interpreter: Interpreter): CallbackFlags {
         val methods = runCatching {
-            interpreter.methods()
+            interpreter.nameSpace.methods.map { it.name }.toSet()
         }.getOrDefault(emptySet())
         return CallbackFlags(
             hasSendButton = "onClickSendBtn" in methods,

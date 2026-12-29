@@ -4,17 +4,20 @@
 # Miuix Nav/Compose resolves this composition local from library bytecode.
 -keep class androidx.lifecycle.viewmodel.compose.** { *; }
 
-# Rust BeanShell 的 JNI、反射桥与插件可见接口
--keep class me.yun.bsh.rust.** { *; }
--keep class bshrs.** { *; }
--keep class h.Hchat.hooks.items.script.engine.RustScriptInterpreter { *; }
--keep class h.Hchat.hooks.items.script.engine.RustScriptInterpreter$* { *; }
+# BeanShell 用户脚本引擎
+-keep class bsh.** { *; }
+-keepattributes InnerClasses,EnclosingMethod
+-keep class h.Hchat.hooks.core.MethodHook { *; }
+-keep class h.Hchat.hooks.core.MethodHook$* { *; }
+-keep class h.Hchat.hooks.core.HookRegistry { *; }
 
 # Android Xml API 返回系统 XmlPullParser 实现，接口 ABI 不能重命名或收窄
 -keep class org.xmlpull.v1.** { *; }
 
 -keep class h.Hchat.hooks.items.script.ScriptPluginRuntime { *; }
 -keep class h.Hchat.hooks.items.script.ScriptPluginBridge { *; }
+-keep class h.Hchat.hooks.items.script.ScriptHooks { *; }
+-keep class h.Hchat.hooks.items.script.compat.** { *; }
 -keep class h.Hchat.hooks.items.script.ScriptFloatingGlassBarHandle { *; }
 -keep class h.Hchat.hooks.items.script.ScriptDexKitBridge { *; }
 -keep class h.Hchat.hooks.items.script.ScriptWaBridge { *; }
@@ -52,8 +55,13 @@
 -keep class me.yun.silk.utils.** { *; }
 
 # Xposed
--keep class de.robv.android.xposed.** { *; }
--keep class h.Hchat.ModuleEntry { *; }
+-dontwarn io.github.libxposed.annotation.**
+-adaptresourcefilecontents META-INF/xposed/java_init.list
+-keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
+}
+-keepnames class h.Hchat.ModuleEntry
+
 -keep class h.Hchat.crash.NativeCrashBridge { *; }
 -keep class h.Hchat.crash.CrashExitInfoApi30 { *; }
 

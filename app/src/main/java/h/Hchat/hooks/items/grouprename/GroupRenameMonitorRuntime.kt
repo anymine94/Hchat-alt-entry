@@ -39,10 +39,22 @@ class GroupRenameMonitorRuntime(
         preloadSnapshots()
     }
 
+    private fun isAnyMonitorEnabled(): Boolean {
+        return prefs.getBoolean(
+            GroupRenameMonitorSettings.KEY_NOTICE_ENABLE,
+            GroupRenameMonitorSettings.DEFAULT_NOTICE_ENABLE
+        ) || prefs.getBoolean(
+            GroupRenameMonitorSettings.KEY_SEND_ENABLE,
+            GroupRenameMonitorSettings.DEFAULT_SEND_ENABLE
+        )
+    }
+
     fun preloadSnapshots() {
+        if (!isAnyMonitorEnabled()) return
         runCatching {
             val chatrooms = WeChatApis.contact().chatrooms() ?: return
             for (room in chatrooms.getChatrooms()) {
+                if (memberSnapshots.size >= MAX_GROUP_SNAPSHOTS) break
                 val groupId = room.chatroomId.trim()
                 if (groupId.isEmpty()) continue
                 val members = room.memberIds
@@ -62,7 +74,17 @@ class GroupRenameMonitorRuntime(
         }
     }
 
+    private fun <V> trimGroupSnapshotMap(map: ConcurrentHashMap<String, V>, keepKey: String) {
+        if (map.size < MAX_GROUP_SNAPSHOTS || map.containsKey(keepKey)) return
+        val iterator = map.keys.iterator()
+        while (map.size >= MAX_GROUP_SNAPSHOTS && iterator.hasNext()) {
+            val key = iterator.next()
+            if (key != keepKey) iterator.remove()
+        }
+    }
+
     private fun handleChatroomChange(change: WeChatChatroomChangeApi.ChatroomChange) {
+        if (!isAnyMonitorEnabled()) return
         val memberListChanged = change.mayMemberListChanged()
         val roomDataChanged = change.mayRoomDataChanged()
         if (!memberListChanged && !roomDataChanged) return
@@ -74,13 +96,18 @@ class GroupRenameMonitorRuntime(
         val previousNames = if (currentNames.isEmpty()) {
             null
         } else {
+            trimGroupSnapshotMap(memberNickSnapshots, groupId)
             memberNickSnapshots.put(groupId, currentNames)
         }
         val previousMembers = if (memberListChanged) {
+            trimGroupSnapshotMap(memberSnapshots, groupId)
             memberSnapshots.put(groupId, currentMembers)
         } else {
             memberSnapshots[groupId].also { existing ->
-                if (existing == null) memberSnapshots.putIfAbsent(groupId, currentMembers)
+                if (existing == null) {
+                    trimGroupSnapshotMap(memberSnapshots, groupId)
+                    memberSnapshots.putIfAbsent(groupId, currentMembers)
+                }
             }
         }
         val now = System.currentTimeMillis()
@@ -511,5 +538,6 @@ class GroupRenameMonitorRuntime(
         const val DEDUP_WINDOW_MS = 5000L
         const val SNAPSHOT_WARMUP_MS = 15_000L
         const val BULK_SYNC_THRESHOLD = 10
+        const val MAX_GROUP_SNAPSHOTS = 64
     }
 }

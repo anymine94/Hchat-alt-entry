@@ -8,99 +8,148 @@ import org.json.JSONObject;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import de.robv.android.xposed.XC_MethodHook;
 import h.Hchat.dexkit.DexFinder;
 import h.Hchat.hooks.api.core.WeChatApis;
+import h.Hchat.hooks.core.DexInstallScheduler;
 import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.utils.HLog;
 import h.Hchat.utils.KavaReflector;
+import io.github.libxposed.api.XposedInterface.Chain;
+import io.github.libxposed.api.XposedInterface.HookHandle;
 
 public class ProtobufPacketHook {
     private static final String TAG = "[Hchat:Protobuf]";
+    private static final String CAPTURE_TASK = "protobuf_packet:capture";
     private static final long SNAPSHOT_TTL_MS = 10 * 60 * 1000L;
 
-    private final ClassLoader classLoader;
     private final DexFinder dexFinder;
     private final SharedPreferences prefs;
     private final ProtobufPacketFileLogger fileLogger;
     private final ProtobufGenericSender genericSender;
     private final ConcurrentHashMap<String, PacketSnapshot> snapshots = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> recentLogs = new ConcurrentHashMap<>();
-    private volatile boolean installed;
-    private volatile boolean sceneEndHooked;
+    private final HookRegistry registry = HookRegistry.get();
+    private final long generation = registry.installationGeneration();
+    private final ConcurrentHashMap<Method, HookHandle> dispatchHooks = new ConcurrentHashMap<>();
+    private final SharedPreferences.OnSharedPreferenceChangeListener capturePreference = (sp, key) -> {
+        if (key == null || ProtobufPacketSettings.KEY_ENABLE.equals(key)) refreshCapture();
+    };
+    private volatile boolean closed;
 
     public ProtobufPacketHook(ClassLoader classLoader,
                               DexFinder dexFinder,
                               SharedPreferences prefs,
                               ProtobufPacketFileLogger fileLogger) {
-        this.classLoader = classLoader;
         this.dexFinder = dexFinder;
         this.prefs = prefs;
         this.fileLogger = fileLogger;
         this.genericSender = new ProtobufGenericSender(dexFinder, classLoader);
     }
 
-    public boolean install() {
-        if (installed) return true;
+    void install() {
+        if (prefs != null) prefs.registerOnSharedPreferenceChangeListener(capturePreference);
+    }
+
+    // 插件可能先于 Dex 预热完成注册。每次变更都在安装队列上重新读取两个需求来源。
+    synchronized void refreshCapture() {
+        if (closed || !registry.isInstallationGenerationActive(generation)) return;
+        DexInstallScheduler.INSTANCE.cancel(CAPTURE_TASK);
+        DexInstallScheduler.scheduleTask(CAPTURE_TASK, "Protobuf 抓包",
+                DexInstallScheduler.Stage.WARMUP, 0, this::updateDispatchHooks);
+    }
+
+    private boolean updateDispatchHooks() {
+        if (closed || !registry.isInstallationGenerationActive(generation)) return true;
+        if (!enabled() && !ProtobufPacketRuntime.hasListeners()) {
+            return releaseDispatchHooks();
+        }
+        Method target = null;
         try {
-            List<Class<?>> bases = collectBaseClasses();
-            int hooked = 0;
-            Set<String> hookedDesc = new HashSet<>();
-            for (Class<?> base : bases) {
+            for (Class<?> base : collectBaseClasses()) {
                 for (Method method : KavaReflector.declaredMethods(base)) {
-                    if (!"dispatch".equals(method.getName())) continue;
-                    if (method.getParameterTypes().length != 3) continue;
-                    String desc = base.getName() + "#" + method.toString();
-                    if (!hookedDesc.add(desc)) continue;
-                    HookRegistry.get().hook(method, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            handleDispatch(param);
-                        }
-                    });
-                    hooked++;
+                    if (!"dispatch".equals(method.getName()) || method.getReturnType() != int.class
+                            || method.getParameterTypes().length != 3
+                            || KavaReflector.isAbstract(method) || KavaReflector.isStatic(method)) continue;
+                    if (closed) return true;
+                    if (dispatchHooks.containsKey(method)) continue;
+                    target = method;
+                    Class<?> callbackType = method.getParameterTypes()[2];
+                    dispatchHooks.put(method, registry.intercept(method, "protobuf_packet.dispatch",
+                            chain -> interceptDispatch(chain, callbackType)));
                 }
             }
-            hookSceneEndCallbacks();
-            installed = hooked > 0;
-            if (hooked <= 0) error("Hook失败: 未找到dispatch");
-            return installed;
+            if (dispatchHooks.isEmpty()) {
+                error("抓包安装失败: 未找到dispatch, 微信=" + hostVersion());
+                return false;
+            }
+            return true;
         } catch (Throwable e) {
-            error("Hook失败: " + e.getMessage());
+            releaseDispatchHooks();
+            HLog.e(TAG + " 安装dispatch失败: 微信=" + hostVersion() + ", 目标=" + target, e);
             return false;
+        } finally {
+            if (closed) releaseDispatchHooks();
         }
+    }
+
+    void close() {
+        synchronized (this) {
+            closed = true;
+            DexInstallScheduler.INSTANCE.cancel(CAPTURE_TASK);
+        }
+        try {
+            if (prefs != null) prefs.unregisterOnSharedPreferenceChangeListener(capturePreference);
+        } catch (Throwable error) {
+            HLog.e(TAG + " 注销抓包开关监听失败", error);
+        } finally {
+            releaseDispatchHooks();
+            genericSender.close();
+            snapshots.clear();
+            recentLogs.clear();
+        }
+    }
+
+    private boolean releaseDispatchHooks() {
+        for (Map.Entry<Method, HookHandle> entry : dispatchHooks.entrySet()) {
+            try {
+                registry.unhook(entry.getValue());
+                dispatchHooks.remove(entry.getKey(), entry.getValue());
+            } catch (Throwable e) {
+                HLog.e(TAG + " 解除dispatch失败: " + entry.getKey(), e);
+            }
+        }
+        return dispatchHooks.isEmpty();
     }
 
     public boolean send(String uri, int cgiId, int funcId, int routeId, String json,
                         ProtobufPacketRuntime.Callback callback) {
         try {
+            if (closed || !registry.isInstallationGenerationActive(generation)) {
+                notify(callback, false, "Protobuf API未就绪");
+                return false;
+            }
             JSONObject signedJson = ProtobufPacketSigner.sign(cgiId,
                     new JSONObject(json == null || json.trim().isEmpty() ? "{}" : json));
             byte[] body = ProtoJsonCodec.fromJsonObject(signedJson);
-            if (trySendNativeScene(cgiId, uri, signedJson, callback)) {
+            if (shouldTryNativeScene(cgiId, uri, signedJson)
+                    && trySendNativeScene(cgiId, uri, signedJson, callback)) {
                 return true;
+            }
+            if (genericSender.isReady()) {
+                return genericSender.send(uri, cgiId, funcId, routeId, body, callback);
             }
             PacketSnapshot snapshot = findSnapshot(uri, cgiId);
-            if (snapshot != null && !genericSender.supportsSpecificRequest(cgiId)) {
-                if (replaySnapshot(snapshot, body, uri, cgiId, callback)) {
-                    return true;
-                }
-            }
-            if (genericSender.send(uri, cgiId, funcId, routeId, body, callback)) {
-                return true;
-            }
             if (snapshot == null || snapshot.request == null || snapshot.reqPbObj == null) {
                 notify(callback, false, "通用发包未就绪(" + genericSender.readinessReport() + ")，且未找到同类已抓请求");
                 return false;
@@ -110,6 +159,13 @@ public class ProtobufPacketHook {
             notify(callback, false, "发送失败: " + e.getMessage());
             return false;
         }
+    }
+
+    boolean shouldTryNativeScene(int cgiId, String uri, JSONObject payload) {
+        if (payload == null || genericSender.supportsSpecificRequest(cgiId)) return false;
+        NativeArgs args = NativeArgs.from(payload);
+        if (args.hasLuckyMoneyKey()) return true;
+        return uri != null && uri.contains("mmpay-bin/") && args.hasUsefulQuery();
     }
 
     private boolean trySendNativeScene(int cgiId, String uri, JSONObject payload,
@@ -203,6 +259,7 @@ public class ProtobufPacketHook {
             if (snapshot == null || snapshot.request == null || snapshot.reqPbObj == null) return false;
             byte[] out = ProtoJsonCodec.withPrefixFrom(snapshot.bytes, body);
             KavaReflector.invoke(KavaReflector.findMethodRecursive(snapshot.reqPbObj.getClass(), "parseFrom", byte[].class), snapshot.reqPbObj, out);
+            resetSceneForReplay(snapshot.request);
             boolean sent = WeChatApis.network() != null && WeChatApis.network().sendRequest(snapshot.request);
             notify(callback, sent, sent ? "已用同类请求重放: " + uri + " type=" + cgiId : "发送失败: 网络API未就绪");
             return sent;
@@ -212,47 +269,67 @@ public class ProtobufPacketHook {
         }
     }
 
+    static void resetSceneForReplay(Object scene) {
+        if (scene == null) return;
+        try {
+            Field limitField = KavaReflector.findFieldRecursive(scene.getClass(), "limit");
+            if (limitField != null) {
+                Object current = KavaReflector.readField(limitField, scene);
+                if (current instanceof Number && ((Number) current).intValue() <= 0) {
+                    KavaReflector.writeField(limitField, scene, -99);
+                }
+            }
+            Field canceledField = KavaReflector.findFieldRecursive(scene.getClass(), "isCanceled");
+            if (canceledField != null) {
+                KavaReflector.writeField(canceledField, scene, false);
+            }
+            Field callbackField = KavaReflector.findFieldRecursive(scene.getClass(), "hasCallbackToQueue");
+            if (callbackField != null) {
+                KavaReflector.writeField(callbackField, scene, false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private List<Class<?>> collectBaseClasses() {
         List<Class<?>> out = new ArrayList<>();
-        addClass(out, "com.tencent.mm.modelbase.m1");
-        addClass(out, "com.tencent.mm.modelbase.k1");
-        addClass(out, "com.tencent.mm.modelbase.l1");
-        addClass(out, "com.tencent.mm.modelbase.n1");
-        if (dexFinder != null && dexFinder.packetBaseClasses != null) {
-            for (Class<?> cl : dexFinder.packetBaseClasses) {
-                if (cl != null && !out.contains(cl)) out.add(cl);
+        if (dexFinder != null) {
+            if (dexFinder.protobufNetSceneBaseClass != null && !out.contains(dexFinder.protobufNetSceneBaseClass)) {
+                out.add(dexFinder.protobufNetSceneBaseClass);
+            }
+            if (dexFinder.packetBaseClasses != null) {
+                for (Class<?> cl : dexFinder.packetBaseClasses) {
+                    if (cl != null && !out.contains(cl)) out.add(cl);
+                }
             }
         }
         return out;
     }
 
-    private void addClass(List<Class<?>> out, String name) {
-        try {
-            Class<?> cl = KavaReflector.loadClass(name, classLoader);
-            if (cl != null && !out.contains(cl)) out.add(cl);
-        } catch (Throwable ignored) {
-        }
+    private Object interceptDispatch(Chain chain, Class<?> callbackType) throws Throwable {
+        Object proxy = prepareResponseProxy(chain, callbackType);
+        if (proxy == null) return chain.proceed();
+        Object[] args = chain.getArgs().toArray();
+        args[2] = proxy;
+        return chain.proceed(args);
     }
 
-    private void handleDispatch(XC_MethodHook.MethodHookParam param) {
+    private Object prepareResponseProxy(Chain chain, Class<?> callbackType) {
+        if (closed) return null;
         boolean logEnabled = enabled();
         boolean listenerEnabled = ProtobufPacketRuntime.hasListeners();
-        if (!logEnabled && !listenerEnabled) return;
+        if (!logEnabled && !listenerEnabled) return null;
         try {
-            if (param.args == null || param.args.length < 3) return;
-            Object reqResp = param.args[1];
-            Object callback = param.args[2];
-            if (reqResp == null) return;
-            String uri = safeString(call(reqResp, "getUri"));
-            if (uri.length() == 0) uri = "null";
+            Object reqResp = chain.getArg(1);
+            Object callback = chain.getArg(2);
+            if (reqResp == null) return null;
+            String rawUri = safeString(call(reqResp, "getUri"));
+            String uri = rawUri.isEmpty() ? "null" : rawUri;
             int cgiId = safeInt(call(reqResp, "getType"), -1);
             boolean blocked = logEnabled && isBlocked(cgiId);
-            if (blocked && !listenerEnabled) return;
-            final String finalUri = uri;
-            final int finalCgiId = cgiId;
-            final Object finalReqResp = reqResp;
+            if (blocked && !listenerEnabled) return null;
 
-            PacketSnapshot snapshot = captureRequest(param.thisObject, reqResp, uri, cgiId);
+            PacketSnapshot snapshot = captureRequest(chain.getThisObject(), reqResp, uri, cgiId);
             if (snapshot != null) {
                 snapshots.put(snapshot.key(), snapshot);
                 trimSnapshots();
@@ -265,117 +342,28 @@ public class ProtobufPacketHook {
                 }
             }
 
-            if ((listenerEnabled || (logEnabled && !blocked && captureResponseEnabled()))
-                    && callback != null
-                    && dexFinder != null
-                    && dexFinder.protobufOnGYNetEndClass != null
-                    && dexFinder.protobufOnGYNetEndClass.isInterface()
-                    && !Proxy.isProxyClass(callback.getClass())) {
-                    Object proxy = Proxy.newProxyInstance(
-                            dexFinder.protobufOnGYNetEndClass.getClassLoader(),
-                            new Class[]{dexFinder.protobufOnGYNetEndClass},
-                            (proxyObj, method, args) -> {
-                                if ("hashCode".equals(method.getName())) return callback.hashCode();
-                                if ("toString".equals(method.getName())) return callback.toString();
-                                if ("equals".equals(method.getName())) return callback == (args != null && args.length > 0 ? args[0] : null);
-                                if ("onGYNetEnd".equals(method.getName())) {
-                                    captureResponse(finalUri, finalCgiId, finalReqResp, args);
-                                }
-                                return KavaReflector.invoke(method, callback, args == null ? new Object[0] : args);
-                            });
-                    param.args[2] = proxy;
-            }
+            if (!listenerEnabled && !captureResponseEnabled()) return null;
+            if (dexFinder == null || callbackType != dexFinder.protobufOnGYNetEndClass
+                    || !callbackType.isInterface() || !callbackType.isInstance(callback)
+                    || Proxy.isProxyClass(callback.getClass())) return null;
+            return Proxy.newProxyInstance(callbackType.getClassLoader(), new Class[]{callbackType},
+                    (proxyObj, method, args) -> {
+                        if ("hashCode".equals(method.getName())) return callback.hashCode();
+                        if ("toString".equals(method.getName())) return callback.toString();
+                        if ("equals".equals(method.getName())) return callback == (args != null && args.length > 0 ? args[0] : null);
+                        if ("onGYNetEnd".equals(method.getName())) {
+                            captureResponse(uri, cgiId, reqResp, args);
+                        }
+                        try {
+                            return KavaReflector.invokeOrThrow(method, callback, args == null ? new Object[0] : args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause() != null ? e.getCause() : e;
+                        }
+                    });
         } catch (Throwable e) {
-            error("dispatch处理失败: " + e.getMessage());
+            HLog.e(TAG + " dispatch处理失败", e);
+            return null;
         }
-    }
-
-    private void hookSceneEndCallbacks() {
-        if (sceneEndHooked || dexFinder == null || dexFinder.protobufNetSceneBaseClass == null) return;
-        try {
-            int hooked = 0;
-            Set<String> hookedDesc = new HashSet<>();
-            if (dexFinder.protobufSceneEndMethods != null) {
-                for (Method method : dexFinder.protobufSceneEndMethods) {
-                    hooked += hookSceneEndMethod(method, hookedDesc);
-                }
-            }
-            List<Class<?>> candidates = new ArrayList<>();
-            collectSceneEndClasses(candidates, dexFinder.protobufOnGYNetEndClass);
-            if (dexFinder.packetBaseClasses != null) {
-                for (Class<?> base : dexFinder.packetBaseClasses) collectSceneEndClasses(candidates, base);
-            }
-            for (Class<?> clazz : candidates) {
-                for (Method method : KavaReflector.declaredMethods(clazz)) {
-                    hooked += hookSceneEndMethod(method, hookedDesc);
-                }
-            }
-            sceneEndHooked = hooked > 0;
-            if (hooked <= 0) error("Hook通用发包回调隔离失败: 未找到onSceneEnd");
-        } catch (Throwable e) {
-            error("Hook通用发包回调隔离失败: " + e.getMessage());
-        }
-    }
-
-    private int hookSceneEndMethod(Method method, Set<String> hookedDesc) {
-        if (!isSceneEndMethod(method)) return 0;
-        String desc = method.getDeclaringClass().getName() + "#" + method.toString();
-        if (!hookedDesc.add(desc)) return 0;
-        HookRegistry.get().hook(method, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (param.args == null || param.args.length < 4) return;
-                Object scene = param.args[3];
-                if (!ProtobufPacketRuntime.isGenericScene(scene)) return;
-                param.setResult(null);
-            }
-        });
-        return 1;
-    }
-
-    private void collectSceneEndClasses(List<Class<?>> out, Class<?> seed) {
-        if (seed == null) return;
-        if (seed.isInterface()) {
-            collectInterfaceImplementors(out, seed);
-            return;
-        }
-        addSceneEndClass(out, seed);
-        Class<?> cur = seed.getSuperclass();
-        while (cur != null && cur != Object.class) {
-            addSceneEndClass(out, cur);
-            cur = cur.getSuperclass();
-        }
-    }
-
-    private void collectInterfaceImplementors(List<Class<?>> out, Class<?> iface) {
-        if (iface == null || dexFinder == null) return;
-        List<Class<?>> bases = new ArrayList<>();
-        if (dexFinder.packetBaseClasses != null) bases.addAll(dexFinder.packetBaseClasses);
-        if (dexFinder.netQueueCandidateClasses != null) bases.addAll(dexFinder.netQueueCandidateClasses);
-        for (Class<?> candidate : bases) {
-            if (candidate == null) continue;
-            if (iface.isAssignableFrom(candidate)) addSceneEndClass(out, candidate);
-            for (Class<?> nested : candidate.getDeclaredClasses()) {
-                if (iface.isAssignableFrom(nested)) addSceneEndClass(out, nested);
-            }
-        }
-    }
-
-    private void addSceneEndClass(List<Class<?>> out, Class<?> clazz) {
-        if (clazz != null && !clazz.isInterface() && !out.contains(clazz)) out.add(clazz);
-    }
-
-    private boolean isSceneEndMethod(Method method) {
-        if (method == null || !"onSceneEnd".equals(method.getName())) return false;
-        Class<?>[] params = method.getParameterTypes();
-        return params != null
-                && params.length == 4
-                && params[0] == int.class
-                && params[1] == int.class
-                && params[2] == String.class
-                && dexFinder != null
-                && dexFinder.protobufNetSceneBaseClass != null
-                && dexFinder.protobufNetSceneBaseClass.isAssignableFrom(params[3]);
     }
 
     private PacketSnapshot captureRequest(Object scene, Object reqResp, String uri, int cgiId) {
@@ -391,10 +379,11 @@ public class ProtobufPacketHook {
     }
 
     private void captureResponse(String uri, int cgiId, Object reqResp, Object[] args) {
-        boolean listenerEnabled = ProtobufPacketRuntime.hasListeners();
-        boolean logEnabled = enabled() && captureResponseEnabled() && !isBlocked(cgiId);
-        if (!listenerEnabled && !logEnabled) return;
+        if (closed) return;
         try {
+            boolean listenerEnabled = ProtobufPacketRuntime.hasListeners();
+            boolean logEnabled = enabled() && captureResponseEnabled() && !isBlocked(cgiId);
+            if (!listenerEnabled && !logEnabled) return;
             Object respSource = null;
             if (args != null && args.length > 4) respSource = args[4];
             if (respSource == null) respSource = reqResp;
@@ -464,6 +453,13 @@ public class ProtobufPacketHook {
         if (pb == null) return null;
         try {
             Object value = call(pb, "toByteArray");
+            if (value instanceof byte[] && ((byte[]) value).length > 0) return (byte[]) value;
+            Method initialMethod = KavaReflector.findMethodRecursive(pb.getClass(), "initialProtobufBytes");
+            Object initial = initialMethod != null ? KavaReflector.invoke(initialMethod, pb) : null;
+            if (initial instanceof byte[] && ((byte[]) initial).length > 0) return (byte[]) initial;
+            Method dataMethod = KavaReflector.findMethodRecursive(pb.getClass(), "getData");
+            Object data = dataMethod != null ? KavaReflector.invoke(dataMethod, pb) : null;
+            if (data instanceof byte[] && ((byte[]) data).length > 0) return (byte[]) data;
             if (value instanceof byte[]) return (byte[]) value;
         } catch (Throwable ignored) {
         }
@@ -533,6 +529,11 @@ public class ProtobufPacketHook {
 
     private boolean enabled() {
         return prefs != null && prefs.getBoolean(ProtobufPacketSettings.KEY_ENABLE, ProtobufPacketSettings.DEFAULT_ENABLE);
+    }
+
+    static String hostVersion() {
+        var config = WeChatApis.config();
+        return config == null ? "未知" : config.wechatVersionName();
     }
 
     private boolean captureRequestEnabled() {
@@ -631,6 +632,11 @@ public class ProtobufPacketHook {
 
         boolean hasUsefulQuery() {
             return !query.isEmpty();
+        }
+
+        boolean hasLuckyMoneyKey() {
+            return !TextUtils.isEmpty(firstValue("sendId", "sendid"))
+                    || !TextUtils.isEmpty(firstValue("nativeUrl", "nativeurl"));
         }
 
         boolean hasStringValue() {

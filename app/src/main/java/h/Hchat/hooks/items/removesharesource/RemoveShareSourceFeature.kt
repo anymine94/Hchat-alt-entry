@@ -1,6 +1,5 @@
 package h.Hchat.hooks.items.removesharesource
 
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.core.BaseFeature
 import h.Hchat.hooks.core.DexInstallScheduler
@@ -183,16 +182,17 @@ private class RemoveShareSourceHooker(
     private fun hookChatSendMethod(method: Method): Boolean {
         if (!hookedMethods.add(method)) return true
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!isEnabled()) return
-                    val args = param.args ?: return
-                    val wxMsg = args.getOrNull(0) ?: return
-                    if (isMiniProgramMessage(wxMsg)) return
+            HookRegistry.get().intercept(method, "remove_share_source.chat") { chain ->
+                if (!isEnabled()) return@intercept chain.proceed()
+                val args = chain.args.toTypedArray()
+                val wxMsg = args.getOrNull(0) ?: return@intercept chain.proceed()
+                if (isMiniProgramMessage(wxMsg)) return@intercept chain.proceed()
+                if (args.size > 2) {
                     args[1] = ""
                     args[2] = ""
                 }
-            })
+                chain.proceed(args)
+            }
             true
         }.getOrElse {
             hookedMethods.remove(method)
@@ -204,16 +204,17 @@ private class RemoveShareSourceHooker(
     private fun hookMomentsShareMethod(method: Method): Boolean {
         if (!hookedMethods.add(method)) return true
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (!isEnabled() || !isRemoveMomentsEnabled()) return
-                    val args = param.args ?: return
-                    val wxMsg = args.getOrNull(0) ?: return
-                    if (isMiniProgramMessage(wxMsg)) return
+            HookRegistry.get().intercept(method, "remove_share_source.moments") { chain ->
+                if (!isEnabled() || !isRemoveMomentsEnabled()) return@intercept chain.proceed()
+                val args = chain.args.toTypedArray()
+                val wxMsg = args.getOrNull(0) ?: return@intercept chain.proceed()
+                if (isMiniProgramMessage(wxMsg)) return@intercept chain.proceed()
+                if (args.size > 3) {
                     args[2] = ""
                     args[3] = ""
                 }
-            })
+                chain.proceed(args)
+            }
             true
         }.getOrElse {
             hookedMethods.remove(method)

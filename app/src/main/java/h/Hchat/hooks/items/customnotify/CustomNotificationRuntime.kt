@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.customnotify
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -22,8 +23,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.message.WeChatMessageObserveApi
@@ -108,7 +107,10 @@ object CustomNotificationRuntime {
         Thread(runnable, "Hchat-QuickReply").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val avatarCache = ConcurrentHashMap<String, Bitmap?>()
+    private val avatarCache = object : android.util.LruCache<String, Bitmap>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+    private val avatarMisses = ConcurrentHashMap.newKeySet<String>()
     private val nativeNotifyAt = ConcurrentHashMap<String, Long>()
     private val nativeHandledMessages = ConcurrentHashMap<NativeMessageKey, Long>()
     private val notificationDedupAt = ConcurrentHashMap<NotificationDedupKey, Long>()
@@ -175,7 +177,7 @@ object CustomNotificationRuntime {
         for (method in NotificationManager::class.java.declaredMethods) {
             val types = method.parameterTypes ?: continue
             if (method.name != "notify" || types.isEmpty() || types.last() != Notification::class.java) continue
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val notification = param.args?.lastOrNull() as? Notification ?: return
                     val hostContext = context.hostContext()
@@ -249,7 +251,7 @@ object CustomNotificationRuntime {
             HLog.e("$TAG 未定位微信前台通知提示音方法，仅免打扰规则可提前拦截")
         }
         processors.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val stack = nativeForegroundSoundBlockStack.get()
                         ?: ArrayDeque<Boolean>().also(nativeForegroundSoundBlockStack::set)
@@ -272,7 +274,7 @@ object CustomNotificationRuntime {
             })
         }
         soundPlayers.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (nativeForegroundSoundBlockStack.get()?.peekLast() == true) {
                         param.result = null
@@ -331,7 +333,7 @@ object CustomNotificationRuntime {
             return
         }
         processors.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val stack = nativeNotificationBuildStack.get()
                         ?: ArrayDeque<Boolean>().also(nativeNotificationBuildStack::set)
@@ -349,7 +351,7 @@ object CustomNotificationRuntime {
             })
         }
         cleanups.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (nativeNotificationBuildStack.get()?.peekLast() != true) return
                     param.result = null
@@ -384,7 +386,7 @@ object CustomNotificationRuntime {
         processors: List<Method>
     ) {
         processors.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     recordNativeMention(context.hostContext(), param.args ?: emptyArray())
                 }
@@ -531,7 +533,7 @@ object CustomNotificationRuntime {
     private fun installNativeNotificationPayloadHook(context: FeatureContext) {
         val methods = locateNativeNotificationBuilderMethods(context)
         methods.forEach { method ->
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
+            HookRegistry.get().hook(method, object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val notification = param.result as? Notification ?: return
                     val payload = nativePayloadFromBuilder(method, param.args ?: emptyArray()) ?: return
@@ -652,16 +654,15 @@ object CustomNotificationRuntime {
 
     private fun installNativeNotificationMarker(context: FeatureContext) {
         val clazz = findNotificationItemClass(context) ?: return
-        val constructorHooks = XposedBridge.hookAllConstructors(clazz, object : XC_MethodHook() {
+        HookRegistry.get().hookAllConstructors(clazz, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 markNotificationItem(param.thisObject, context.hostContext())
             }
         })
-        constructorHooks?.forEach { HookRegistry.get().add(it) }
         for (method in KavaReflector.declaredMethods(clazz)) {
             val types = method.parameterTypes ?: continue
             if (types.size == 1 && Context::class.java.isAssignableFrom(types[0])) {
-                HookRegistry.get().hook(method, object : XC_MethodHook() {
+                HookRegistry.get().hook(method, object : MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         markNotificationItem(param.thisObject, context.hostContext())
                     }
@@ -1615,19 +1616,31 @@ object CustomNotificationRuntime {
     }
 
 
+    fun clearAvatarCache() {
+        avatarCache.evictAll()
+        avatarMisses.clear()
+    }
+
     private fun loadAvatarBitmap(context: Context, talker: String): Bitmap? {
         if (talker.isBlank()) return null
         if (CustomFriendAvatarSettings.notificationsEnabled(context)) {
             CustomFriendAvatarStore.loadBitmap(context, talker)?.let { return it }
         }
-        if (avatarCache.containsKey(talker)) return avatarCache[talker]
+        avatarCache.get(talker)?.takeUnless { it.isRecycled }?.let { return it }
+        if (avatarMisses.contains(talker)) return null
         val contacts = WeChatApis.contact().contacts()
         val primary = contacts?.getAvatarUrl(talker, true).orEmpty()
         val backup = contacts?.getAvatarUrl(talker, false).orEmpty()
         val bitmap = avatarSources(context, talker, primary, backup).firstNotNullOfOrNull { source ->
             loadBitmap(source)
         }
-        avatarCache[talker] = bitmap
+        if (bitmap != null && !bitmap.isRecycled) {
+            avatarMisses.remove(talker)
+            avatarCache.put(talker, bitmap)
+        } else {
+            if (avatarMisses.size >= 256) avatarMisses.clear()
+            avatarMisses.add(talker)
+        }
         return bitmap
     }
 

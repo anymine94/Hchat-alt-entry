@@ -2,9 +2,6 @@ package h.Hchat.hooks.items.protobuf;
 
 import org.json.JSONObject;
 
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import h.Hchat.utils.HLog;
@@ -14,14 +11,29 @@ public final class ProtobufPacketRuntime {
     public static final String DIRECTION_RESPONSE = "response";
 
     private static volatile ProtobufPacketHook hook;
-    private static final Map<Object, Boolean> GENERIC_SCENES =
-            Collections.synchronizedMap(new WeakHashMap<>());
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
 
     private ProtobufPacketRuntime() {}
 
     static void install(ProtobufPacketHook value) {
+        value.install();
         hook = value;
+        try {
+            value.refreshCapture();
+        } catch (Throwable error) {
+            uninstall(value);
+            throw error;
+        }
+    }
+
+    static void uninstall(ProtobufPacketHook value) {
+        if (value == null || hook != value) return;
+        hook = null;
+        value.close();
+    }
+
+    public static boolean isReady() {
+        return hook != null;
     }
 
     public static boolean send(String uri, int cgiId, String json, Callback callback) {
@@ -37,20 +49,21 @@ public final class ProtobufPacketRuntime {
         return current.send(uri, cgiId, funcId, routeId, json, callback);
     }
 
-    static void markGenericScene(Object scene) {
-        if (scene != null) GENERIC_SCENES.put(scene, Boolean.TRUE);
-    }
-
-    static boolean isGenericScene(Object scene) {
-        return scene != null && GENERIC_SCENES.containsKey(scene);
+    private static void refreshCapture() {
+        ProtobufPacketHook current = hook;
+        if (current != null) current.refreshCapture();
     }
 
     public static boolean registerListener(Listener listener) {
-        return listener != null && LISTENERS.addIfAbsent(listener);
+        if (listener == null || !LISTENERS.addIfAbsent(listener)) return false;
+        refreshCapture();
+        return true;
     }
 
     public static boolean unregisterListener(Listener listener) {
-        return listener != null && LISTENERS.remove(listener);
+        if (listener == null || !LISTENERS.remove(listener)) return false;
+        refreshCapture();
+        return true;
     }
 
     public static boolean hasListeners() {

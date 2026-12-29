@@ -1,5 +1,6 @@
 package h.Hchat.hooks.items.conversationgroup
 
+import h.Hchat.hooks.core.MethodHook
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
@@ -19,7 +20,6 @@ import android.widget.Adapter
 import android.widget.AdapterView
 import android.widget.TextView
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.hooks.api.core.WeChatApis
 import h.Hchat.hooks.api.conversation.WeChatConversationChangeApi
@@ -125,7 +125,7 @@ object ConversationGroupRuntime {
     private val shareRecentQueryDepth = ThreadLocal<Int>()
     private val expandingShareRecentQuery = ThreadLocal<Boolean>()
     private val activeForwardActivities = Collections.synchronizedSet(
-        Collections.newSetFromMap(WeakHashMap<android.app.Activity, Boolean>())
+        Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
     )
     @Volatile private var forwardLifecycleRegistered = false
     @Volatile private var earlyVirtualGuardInstalled = false
@@ -167,7 +167,7 @@ object ConversationGroupRuntime {
         val loader = context.hostClassLoader()
         installNativeGroupPageHooks(context)
 
-        val redirectToGroupPage: (android.app.Activity, String) -> Unit = { activity, talker ->
+        val redirectToGroupPage: (Activity, String) -> Unit = { activity, talker ->
             if (isVirtualTalker(talker)) {
                 if (!coreHooksInstalled) {
                     pendingEarlyOpen = WeakReference(activity) to talker
@@ -191,34 +191,38 @@ object ConversationGroupRuntime {
         val launcherUiClass = KavaReflector.loadClass("com.tencent.mm.ui.LauncherUI", loader)
         if (launcherUiClass != null) {
             runCatching {
-                de.robv.android.xposed.XposedBridge.hookAllMethods(launcherUiClass, "startChatting", object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val talker = param.args?.firstOrNull() as? String ?: return
-                        if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
-                        param.result = null
-                        val activity = param.thisObject as? android.app.Activity ?: return
-                        main.post { redirectToGroupPage(activity, talker) }
+                KavaReflector.declaredMethods(launcherUiClass)
+                    .filter { it.name == "startChatting" }
+                    .forEach { m ->
+                        HookRegistry.get().intercept(m, "conversation_group.early_start_chatting") { chain ->
+                            val talker = chain.args.firstOrNull() as? String
+                            if (talker != null && (isVirtualTalker(talker) || talker == "hchat_clean_group_default")) {
+                                val activity = chain.thisObject as? Activity
+                                if (activity != null) main.post { redirectToGroupPage(activity, talker) }
+                                return@intercept null
+                            }
+                            chain.proceed()
+                        }
                     }
-                }).forEach(HookRegistry.get()::add)
             }
         }
 
         val startActivityForResultMethod = KavaReflector.findMethod(
-            android.app.Activity::class.java,
+            Activity::class.java,
             "startActivityForResult",
             Intent::class.java,
             Int::class.javaPrimitiveType!!,
             Bundle::class.java
         )
         if (startActivityForResultMethod != null) {
-            hook(startActivityForResultMethod, object : XC_MethodHook() {
+            hook(startActivityForResultMethod, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val intent = param.args?.getOrNull(0) as? Intent ?: return
                     if (intent.component?.className != "com.tencent.mm.ui.chatting.ChattingUI") return
                     val talker = intent.getStringExtra("Chat_User") ?: return
                     if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
                     param.result = null
-                    val activity = param.thisObject as? android.app.Activity ?: return
+                    val activity = param.thisObject as? Activity ?: return
                     main.post { redirectToGroupPage(activity, talker) }
                 }
             })
@@ -228,9 +232,9 @@ object ConversationGroupRuntime {
         if (chattingUiClass != null) {
             val chattingOnCreate = KavaReflector.findMethod(chattingUiClass, "onCreate", Bundle::class.java)
             if (chattingOnCreate != null) {
-                hook(chattingOnCreate, object : XC_MethodHook() {
+                hook(chattingOnCreate, object : MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        val activity = param.thisObject as? android.app.Activity ?: return
+                        val activity = param.thisObject as? Activity ?: return
                         val talker = activity.intent?.getStringExtra("Chat_User") ?: return
                         if (!isVirtualTalker(talker) && talker != "hchat_clean_group_default") return
                         redirectToGroupPage(activity, talker)
@@ -274,7 +278,7 @@ object ConversationGroupRuntime {
         }
         initializeRuntime(context)
         val generation = lifecycleGeneration.get()
-        val queryInstalled = hook(query, object : XC_MethodHook() {
+        val queryInstalled = hook(query, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (isExpandingShareRecentQuery()) return
                 captureConversationStorage(param.thisObject, parentUpdate, context.hostContext(), generation)
@@ -293,7 +297,7 @@ object ConversationGroupRuntime {
         })
         val shareRecentAdapterInstalled = hook(
             shareRecentAdapterReset,
-            object : XC_MethodHook() {
+            object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     enterShareRecentQuery()
                 }
@@ -305,7 +309,7 @@ object ConversationGroupRuntime {
         )
         val shareRecentForwardQueryInstalled = hook(
             shareRecentForwardQuery,
-            object : XC_MethodHook() {
+            object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (isExpandingShareRecentQuery() || !isShareRecentQuery() ||
                         !ConversationGroupStore.isEnabled(context.hostContext())
@@ -333,19 +337,19 @@ object ConversationGroupRuntime {
                 "com.tencent.mm.ui.transmit.SelectConversationUI"
             )
             hostApp.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-                override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                     if (activity.javaClass.name in forwardTargets) activeForwardActivities.add(activity)
                 }
-                override fun onActivityStarted(activity: android.app.Activity) = Unit
-                override fun onActivityResumed(activity: android.app.Activity) {
+                override fun onActivityStarted(activity: Activity) = Unit
+                override fun onActivityResumed(activity: Activity) {
                     if (activity.javaClass.name in forwardTargets) activeForwardActivities.add(activity)
                 }
-                override fun onActivityPaused(activity: android.app.Activity) {
+                override fun onActivityPaused(activity: Activity) {
                     if (activity.javaClass.name in forwardTargets) activeForwardActivities.remove(activity)
                 }
-                override fun onActivityStopped(activity: android.app.Activity) = Unit
-                override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
-                override fun onActivityDestroyed(activity: android.app.Activity) {
+                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) {
                     activeForwardActivities.remove(activity)
                 }
             })
@@ -353,42 +357,46 @@ object ConversationGroupRuntime {
 
         val wcdbClass = KavaReflector.loadClass("com.tencent.wcdb.database.SQLiteDatabase", context.hostClassLoader())
         if (wcdbClass != null) {
-            val forwardSqlHook = object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (activeForwardActivities.isEmpty() || isExpandingShareRecentQuery()) return
-                    if (!ConversationGroupStore.isEnabled(context.hostContext())) return
-                    val args = param.args ?: return
-                    val sqlIndex = args.indexOfFirst { it is String && it.contains("rconversation", ignoreCase = true) }
-                    if (sqlIndex < 0) return
-                    val sql = args[sqlIndex] as String
-                    if (!sql.contains("parentRef", ignoreCase = true) || sql.contains(VIRTUAL_PREFIX)) return
-
-                    val nullOrEmptyRegex = Regex("""(?i)\(\s*(?:rconversation\.)?parentRef\s+is\s+null\s+or\s+(?:rconversation\.)?parentRef\s*=\s*''\s*\)""")
-                    var rewritten = sql.replace(
-                        nullOrEmptyRegex,
-                        "((parentRef is null or parentRef = '' or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
-                    )
-                    if (rewritten == sql) {
-                        val isNullRegex = Regex("""(?i)(?:rconversation\.)?parentRef\s+is\s+null""")
-                        rewritten = sql.replace(
-                            isNullRegex,
-                            "((parentRef is null or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
-                        )
-                    }
-                    if (rewritten != sql) {
-                        args[sqlIndex] = rewritten
-                    }
-                }
-            }
             runCatching {
-                de.robv.android.xposed.XposedBridge.hookAllMethods(wcdbClass, "rawQueryWithFactory", forwardSqlHook)
-                    .forEach(HookRegistry.get()::add)
-                de.robv.android.xposed.XposedBridge.hookAllMethods(wcdbClass, "rawQuery", forwardSqlHook)
-                    .forEach(HookRegistry.get()::add)
+                KavaReflector.declaredMethods(wcdbClass)
+                    .filter { it.name == "rawQueryWithFactory" || it.name == "rawQuery" }
+                    .forEach { method ->
+                        HookRegistry.get().intercept(method, "conversation_group.forward_sql") { chain ->
+                            if (activeForwardActivities.isEmpty() || isExpandingShareRecentQuery() ||
+                                !ConversationGroupStore.isEnabled(context.hostContext())
+                            ) {
+                                return@intercept chain.proceed()
+                            }
+                            val args = chain.args.toTypedArray()
+                            val sqlIndex = args.indexOfFirst { it is String && it.contains("rconversation", ignoreCase = true) }
+                            if (sqlIndex < 0) return@intercept chain.proceed()
+                            val sql = args[sqlIndex] as String
+                            if (!sql.contains("parentRef", ignoreCase = true) || sql.contains(VIRTUAL_PREFIX)) {
+                                return@intercept chain.proceed()
+                            }
+                            val nullOrEmptyRegex = Regex("""(?i)\(\s*(?:rconversation\.)?parentRef\s+is\s+null\s+or\s+(?:rconversation\.)?parentRef\s*=\s*''\s*\)""")
+                            var rewritten = sql.replace(
+                                nullOrEmptyRegex,
+                                "((parentRef is null or parentRef = '' or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
+                            )
+                            if (rewritten == sql) {
+                                val isNullRegex = Regex("""(?i)(?:rconversation\.)?parentRef\s+is\s+null""")
+                                rewritten = sql.replace(
+                                    isNullRegex,
+                                    "((parentRef is null or parentRef LIKE '$VIRTUAL_PREFIX%') AND rconversation.username NOT LIKE '$VIRTUAL_PREFIX%')"
+                                )
+                            }
+                            if (rewritten != sql) {
+                                args[sqlIndex] = rewritten
+                                return@intercept chain.proceed(args)
+                            }
+                            chain.proceed()
+                        }
+                    }
             }
         }
         val clickInstalled = hook(click, groupClickHook())
-        val nativeGroupQueryInstalled = hook(nativeGroupQuery, object : XC_MethodHook() {
+        val nativeGroupQueryInstalled = hook(nativeGroupQuery, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val parent = nativeGroupQueryParent.get()?.takeIf(::isVirtualTalker) ?: return
                 if (param.args?.getOrNull(2) == NATIVE_GROUP_REFRESH_ANCHOR) {
@@ -410,7 +418,7 @@ object ConversationGroupRuntime {
             }
         })
         val nativeGroupClickInstalled = hook(nativeGroupClick, nativeGroupClickHook())
-        val nativeGroupRefreshInstalled = hook(nativeGroupRefresh, object : XC_MethodHook() {
+        val nativeGroupRefreshInstalled = hook(nativeGroupRefresh, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 nativeGroupQueryParent.remove()
                 nativeGroupAdapterParents[param.thisObject]
@@ -422,7 +430,7 @@ object ConversationGroupRuntime {
                 nativeGroupQueryParent.remove()
             }
         })
-        val nativeGroupMarkReadInstalled = hook(nativeGroupMarkRead, object : XC_MethodHook() {
+        val nativeGroupMarkReadInstalled = hook(nativeGroupMarkRead, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (isVirtualTalker(param.args?.getOrNull(0) as? String)) {
                     param.result = false
@@ -442,7 +450,7 @@ object ConversationGroupRuntime {
             nativeHideConversationHook(nativeHideConversation)
         )
         val nativeGroupStatusInstalled = nativeGroupStatusNotify?.let { method ->
-            hook(method, object : XC_MethodHook() {
+            hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (isVirtualTalker(nativeGroupPageParent.get()) &&
                         param.args?.getOrNull(0) == NATIVE_GROUP_PLACEHOLDER
@@ -456,7 +464,7 @@ object ConversationGroupRuntime {
         nativeGroupMenuMethods?.let { methods ->
             val clickInstalled = hook(
                 methods.click,
-                object : XC_MethodHook() {
+                object : MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         handleNativeGroupChildMenuClick(param)
                     }
@@ -464,7 +472,7 @@ object ConversationGroupRuntime {
             )
             val createInstalled = clickInstalled && hook(
                 methods.create,
-                object : XC_MethodHook() {
+                object : MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         appendNativeGroupChildMenu(param)
                     }
@@ -474,7 +482,7 @@ object ConversationGroupRuntime {
                 HLog.e("$TAG 微信原生分组长按菜单 Hook 安装不完整，已保留原生菜单")
             }
         }
-        val conversationMenuInstalled = hook(conversationMenu, object : XC_MethodHook() {
+        val conversationMenuInstalled = hook(conversationMenu, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 addConversationGroupMenuItem(param)
             }
@@ -493,19 +501,19 @@ object ConversationGroupRuntime {
                 }
                 fragments.forEach { fragment ->
                     customizeNativeGroupPage(fragment, context.hostContext())
+                    refreshNativeGroupFragment(fragment, context.hostContext())
                 }
-                val pending = pendingEarlyOpen
-                pendingEarlyOpen = null
-                if (pending != null) {
-                    val activity = pending.first.get()
-                    val talker = pending.second
-                    if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
-                        runCatching {
-                            activity.startActivity(
-                                Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
-                                    putExtra(CONTACT_USER_EXTRA, talker)
-                                }
-                            )
+                pendingEarlyOpen?.let { (ref, talker) ->
+                    pendingEarlyOpen = null
+                    ref.get()?.let { activity ->
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            runCatching {
+                                activity.startActivity(
+                                    Intent().setClassName(activity, NATIVE_GROUP_ACTIVITY).apply {
+                                        putExtra(CONTACT_USER_EXTRA, talker)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -569,11 +577,6 @@ object ConversationGroupRuntime {
         parentUpdateMethod = null
         nativeGroupRefreshMethod = null
         hookedMethods.clear()
-        earlyVirtualGuardInstalled = false
-        coreHooksInstalled = false
-        nativePageHooksInstalled = false
-        pendingEarlyOpen = null
-        synchronized(activeNativeGroupFragments) { activeNativeGroupFragments.clear() }
         synchronized(menuBindings) { menuBindings.clear() }
         synchronized(nativeGroupMenuBindings) { nativeGroupMenuBindings.clear() }
         synchronized(nativeGroupAdapterParents) { nativeGroupAdapterParents.clear() }
@@ -680,8 +683,8 @@ object ConversationGroupRuntime {
         syncAsync(context.hostContext())
     }
 
-    private fun groupClickHook(): XC_MethodHook {
-        return object : XC_MethodHook() {
+    private fun groupClickHook(): MethodHook {
+        return object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val adapter = param.args?.getOrNull(0) as? AdapterView<*> ?: return
                 val view = param.args?.getOrNull(1) as? View ?: return
@@ -700,8 +703,8 @@ object ConversationGroupRuntime {
         }
     }
 
-    private fun nativeGroupPinnedHook(context: Context, pinned: Boolean): XC_MethodHook {
-        return object : XC_MethodHook() {
+    private fun nativeGroupPinnedHook(context: Context, pinned: Boolean): MethodHook {
+        return object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.result as? Boolean != true) return
                 val talker = param.args?.getOrNull(0) as? String
@@ -717,8 +720,8 @@ object ConversationGroupRuntime {
         }
     }
 
-    private fun nativeHideConversationHook(method: Method): XC_MethodHook {
-        return object : XC_MethodHook() {
+    private fun nativeHideConversationHook(method: Method): MethodHook {
+        return object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val talker = (param.args?.getOrNull(0) as? String)?.trim().orEmpty()
                 if (talker.isEmpty() || isVirtualTalker(talker)) return
@@ -742,7 +745,7 @@ object ConversationGroupRuntime {
         }
     }
 
-    private fun addConversationGroupMenuItem(param: XC_MethodHook.MethodHookParam) {
+    private fun addConversationGroupMenuItem(param: MethodHook.MethodHookParam) {
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
         val view = param.args?.getOrNull(1) as? View ?: return
         val activity = findActivity(view.context) ?: return
@@ -775,7 +778,7 @@ object ConversationGroupRuntime {
                 candidate.returnType == Void.TYPE &&
                     candidate.declaringClass.name.startsWith("com.tencent.mm.ui.conversation.")
             } ?: return false
-        return hook(method, object : XC_MethodHook() {
+        return hook(method, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val item = param.args?.getOrNull(0) as? MenuItem ?: return
                 if (item.itemId != MENU_ITEM_ID) return
@@ -844,8 +847,8 @@ object ConversationGroupRuntime {
         }
     }
 
-    private fun nativeGroupClickHook(): XC_MethodHook {
-        return object : XC_MethodHook() {
+    private fun nativeGroupClickHook(): MethodHook {
+        return object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val fragment = nativeGroupFragmentFromListener(param.thisObject) ?: return
                 if (!isVirtualGroupFragment(fragment)) return
@@ -909,7 +912,7 @@ object ConversationGroupRuntime {
             "getStringExtra",
             String::class.java
         ) ?: return false
-        val parentExtraInstalled = hook(getStringExtra, object : XC_MethodHook() {
+        val parentExtraInstalled = hook(getStringExtra, object : MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (param.thisObject.javaClass.name != NATIVE_GROUP_FRAGMENT ||
                     param.args?.getOrNull(0) != CONTACT_USER_EXTRA
@@ -924,7 +927,7 @@ object ConversationGroupRuntime {
                 param.result = talker
             }
         })
-        val lifecycleInstalled = hook(lifecycle, object : XC_MethodHook() {
+        val lifecycleInstalled = hook(lifecycle, object : MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (nativeGroupTalker(param.thisObject) != null) {
                     activeNativeGroupFragments[param.thisObject] = true
@@ -934,7 +937,7 @@ object ConversationGroupRuntime {
         })
         val lifecycleContextInstalled = listOf("onPause", "onResume").all { name ->
             val method = KavaReflector.findDeclaredMethod(fragmentClass, name) ?: return@all false
-            hook(method, object : XC_MethodHook() {
+            hook(method, object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     nativeGroupPageParent.remove()
                     nativeGroupTalker(param.thisObject)?.let {
@@ -1097,7 +1100,7 @@ object ConversationGroupRuntime {
             callback.onItemLongClick(parent, view, position, id)
     }
 
-    private fun appendNativeGroupChildMenu(param: XC_MethodHook.MethodHookParam) {
+    private fun appendNativeGroupChildMenu(param: MethodHook.MethodHookParam) {
         val target = nativeGroupLongClickTarget.get() ?: return
         if (target.talker.isBlank() || isVirtualTalker(target.talker)) return
         val menu = param.args?.getOrNull(0) as? ContextMenu ?: return
@@ -1155,7 +1158,7 @@ object ConversationGroupRuntime {
         }
     }
 
-    private fun handleNativeGroupChildMenuClick(param: XC_MethodHook.MethodHookParam) {
+    private fun handleNativeGroupChildMenuClick(param: MethodHook.MethodHookParam) {
         val item = param.args?.getOrNull(0) as? MenuItem ?: return
         val binding = nativeGroupMenuBindings.remove(item) ?: return
         param.result = null
@@ -1489,7 +1492,7 @@ object ConversationGroupRuntime {
 
     private fun expandShareRecentQuery(
         method: Method,
-        param: XC_MethodHook.MethodHookParam,
+        param: MethodHook.MethodHookParam,
         parentArgumentIndex: Int,
         groupedIds: Set<String>,
         candidateListArgumentIndex: Int? = null
@@ -2879,7 +2882,7 @@ object ConversationGroupRuntime {
             types[3] == java.lang.Long.TYPE
     }
 
-    private fun hook(method: Method, callback: XC_MethodHook): Boolean {
+    private fun hook(method: Method, callback: MethodHook): Boolean {
         if (!hookedMethods.add(method)) return true
         return runCatching {
             HookRegistry.get().hook(method, callback)

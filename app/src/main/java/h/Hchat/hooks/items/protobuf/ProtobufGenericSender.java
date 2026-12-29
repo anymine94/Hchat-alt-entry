@@ -3,19 +3,32 @@ package h.Hchat.hooks.items.protobuf;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import h.Hchat.dexkit.DexFinder;
+import h.Hchat.hooks.core.DexInstallScheduler;
+import h.Hchat.hooks.core.HookRegistry;
 import h.Hchat.utils.HLog;
 import h.Hchat.utils.KavaReflector;
+import io.github.libxposed.api.XposedInterface.HookHandle;
 
 final class ProtobufGenericSender {
     private static final String TAG = "[Hchat:Protobuf]";
+    private static final String RELEASE_TASK = "protobuf_packet:release_notify";
     private final DexFinder dexFinder;
     private final ClassLoader classLoader;
+    private final HookRegistry registry = HookRegistry.get();
+    private final long generation = registry.installationGeneration();
+    private final AtomicReference<HookHandle> notifyHook = new AtomicReference<>();
+    private final ArrayList<WeakReference<Object>> pendingScenes = new ArrayList<>();
+    private int dispatching;
+    private volatile boolean closed;
 
     ProtobufGenericSender(DexFinder dexFinder, ClassLoader classLoader) {
         this.dexFinder = dexFinder;
@@ -27,11 +40,15 @@ final class ProtobufGenericSender {
         if (!isReady()) return false;
         try {
             Object req = createRequest(cgiId, body);
+            if (req == null) {
+                notify(callback, false, "通用发包失败: 请求体对象构造失败");
+                return false;
+            }
             Object resp = KavaReflector.newInstance(KavaReflector.findConstructor(dexFinder.protobufGenericRespClass));
             Object builder = KavaReflector.newInstance(KavaReflector.findConstructor(dexFinder.protobufConfigBuilderClass));
-            if (req == null || resp == null || builder == null) {
+            if (resp == null || builder == null) {
                 notify(callback, false, "通用发包失败: 对象创建失败");
-                return true;
+                return false;
             }
             writeField(builder, "a", req);
             writeField(builder, "b", resp);
@@ -39,18 +56,16 @@ final class ProtobufGenericSender {
             writeField(builder, "d", cgiId);
             writeField(builder, "e", funcId);
             writeField(builder, "f", routeId);
-            writeField(builder, "l", 1);
-            writeField(builder, "n", body);
 
             Object reqResp = buildReqResp(builder);
             if (reqResp == null) {
                 notify(callback, false, "通用发包失败: ReqResp构造失败");
-                return true;
+                return false;
             }
             return dispatch(cgiId, uri, reqResp, callback);
         } catch (Throwable e) {
             notify(callback, false, "通用发包失败: " + e.getMessage());
-            return true;
+            return false;
         }
     }
 
@@ -70,20 +85,104 @@ final class ProtobufGenericSender {
                     handleCallback(cgiId, uri, method, args, callback);
                     return 0;
                 });
-        Object scene;
+        if (!beginDispatch()) {
+            notify(callback, false, "通用发包失败: 队列回调隔离未就绪");
+            return false;
+        }
+        Object scene = null;
         try {
             scene = KavaReflector.invokeOrThrow(dexFinder.protobufStaticDispatchMethod, null, reqResp, cb, false);
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             notify(callback, false, "通用发包失败: Dispatch异常 " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
-            return true;
+            return false;
         } catch (Throwable e) {
             notify(callback, false, "通用发包失败: Dispatch异常 " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            return true;
+            return false;
+        } finally {
+            finishDispatch(scene);
         }
-        if (scene != null) ProtobufPacketRuntime.markGenericScene(scene);
+        if (scene == null) {
+            notify(callback, false, "通用发包失败: 队列拒绝或未就绪(" + uri + " type=" + cgiId + ")");
+            return false;
+        }
         notify(callback, true, "通用发包已发送: " + uri + " type=" + cgiId);
         return true;
+    }
+
+    // 只在请求构造成功后挂载。调用微信时释放锁，允许并发发送和队列回调。
+    private synchronized boolean beginDispatch() {
+        if (closed || !registry.isInstallationGenerationActive(generation)) return false;
+        if (notifyHook.get() == null) {
+            Method method = dexFinder.protobufSceneNotifyMethod;
+            try {
+                notifyHook.set(registry.withInstallationGeneration(generation, () ->
+                        registry.intercept(method, "protobuf_packet.scene_notify", chain -> {
+                            if (consumeScene(chain.getArg(3))) return null;
+                            return chain.proceed();
+                        })));
+            } catch (Throwable error) {
+                HLog.e(TAG + " 安装队列回调失败: 微信=" + ProtobufPacketHook.hostVersion() + ", 目标=" + method, error);
+                return false;
+            }
+            if (closed || !registry.isInstallationGenerationActive(generation)) {
+                releaseNotifyHook();
+                return false;
+            }
+        }
+        dispatching++;
+        return true;
+    }
+
+    private synchronized void finishDispatch(Object scene) {
+        dispatching--;
+        if (!closed && scene != null) pendingScenes.add(new WeakReference<>(scene));
+        releaseIfIdle();
+    }
+
+    private synchronized boolean consumeScene(Object scene) {
+        if (closed || pendingScenes.isEmpty()) return false;
+        boolean matched = false;
+        for (int i = pendingScenes.size() - 1; i >= 0; i--) {
+            Object pending = pendingScenes.get(i).get();
+            if (pending == null || pending == scene) pendingScenes.remove(i);
+            if (pending != null && pending == scene) matched = true;
+        }
+        releaseIfIdle();
+        return matched;
+    }
+
+    private void releaseIfIdle() {
+        if (dispatching != 0 || !pendingScenes.isEmpty()) return;
+        if (releaseNotifyHook() || closed) return;
+        DexInstallScheduler.INSTANCE.cancel(RELEASE_TASK);
+        DexInstallScheduler.scheduleTask(RELEASE_TASK, "Protobuf 解除队列回调",
+                DexInstallScheduler.Stage.WARMUP, 0, () -> {
+                    synchronized (this) {
+                        if (closed || dispatching != 0 || !pendingScenes.isEmpty()) return true;
+                        return releaseNotifyHook();
+                    }
+                });
+    }
+
+    void close() {
+        // 热重载持有注册表锁，不能在这里等待正在安装 Hook 的发送线程。
+        closed = true;
+        DexInstallScheduler.INSTANCE.cancel(RELEASE_TASK);
+        releaseNotifyHook();
+    }
+
+    private boolean releaseNotifyHook() {
+        HookHandle handle = notifyHook.getAndSet(null);
+        if (handle == null) return true;
+        try {
+            registry.unhook(handle);
+            return true;
+        } catch (Throwable error) {
+            notifyHook.compareAndSet(null, handle);
+            HLog.e(TAG + " 解除队列回调失败: " + handle.getExecutable(), error);
+            return false;
+        }
     }
 
     String readinessReport() {
@@ -98,10 +197,11 @@ final class ProtobufGenericSender {
             appendText(sb, "Callback非接口=" + dexFinder.protobufCallbackClass.getName());
         }
         appendMissing(sb, "Dispatch", dexFinder.protobufStaticDispatchMethod);
+        appendMissing(sb, "SceneNotify", dexFinder.protobufSceneNotifyMethod);
         return sb.length() == 0 ? "已就绪" : sb.toString();
     }
 
-    private boolean isReady() {
+    boolean isReady() {
         return dexFinder != null
                 && dexFinder.protobufRawReqClass != null
                 && dexFinder.protobufGenericRespClass != null
@@ -109,23 +209,49 @@ final class ProtobufGenericSender {
                 && dexFinder.protobufReqRespClass != null
                 && dexFinder.protobufCallbackClass != null
                 && dexFinder.protobufCallbackClass.isInterface()
-                && dexFinder.protobufStaticDispatchMethod != null;
+                && dexFinder.protobufStaticDispatchMethod != null
+                && dexFinder.protobufSceneNotifyMethod != null;
     }
 
     private Object createRequest(int cgiId, byte[] body) {
-        Object req = null;
-        if (cgiId == 522) req = createSpecificRequest(dexFinder.protobufNewSendMsgReqClass, body);
-        if (req == null && cgiId == 681) req = createSpecificRequest(dexFinder.protobufOplogReqClass, body);
-        if (req != null) return req;
-        return KavaReflector.newInstance(KavaReflector.findConstructor(dexFinder.protobufRawReqClass, byte[].class), body);
+        if (cgiId == 522 && dexFinder.protobufNewSendMsgReqClass != null) {
+            return createSpecificRequest(dexFinder.protobufNewSendMsgReqClass, body);
+        }
+        if (cgiId == 681 && dexFinder.protobufOplogReqClass != null) {
+            return createSpecificRequest(dexFinder.protobufOplogReqClass, body);
+        }
+        byte[] safeBody = body == null ? new byte[0] : body;
+        return KavaReflector.newInstance(
+                KavaReflector.findConstructor(dexFinder.protobufRawReqClass, byte[].class),
+                new Object[]{safeBody});
     }
 
     private Object createSpecificRequest(Class<?> clazz, byte[] body) {
         if (clazz == null) return null;
         Object req = KavaReflector.newInstance(KavaReflector.findConstructor(clazz));
         if (req == null) return null;
-        Object parsed = KavaReflector.invoke(KavaReflector.findMethodRecursive(req.getClass(), "parseFrom", byte[].class), req, body);
-        return parsed != null ? parsed : req;
+        byte[] safeBody = body == null ? new byte[0] : body;
+        if (safeBody.length == 0) return req;
+        Method parseFrom = KavaReflector.findMethodRecursive(req.getClass(), "parseFrom", byte[].class);
+        if (parseFrom == null) {
+            HLog.e(TAG + " 请求类缺少parseFrom: class=" + clazz.getName());
+            return null;
+        }
+        try {
+            Object parsed = KavaReflector.invokeOrThrow(parseFrom, req, new Object[]{safeBody});
+            if (parsed == null) {
+                HLog.e(TAG + " parseFrom返回空: class=" + clazz.getName() + " len=" + safeBody.length);
+                return null;
+            }
+            return parsed;
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            HLog.e(TAG + " parseFrom解析失败: class=" + clazz.getName() + " err=" + cause.getMessage(), cause);
+            return null;
+        } catch (Throwable e) {
+            HLog.e(TAG + " parseFrom解析失败: class=" + clazz.getName() + " err=" + e.getMessage(), e);
+            return null;
+        }
     }
 
     private Object buildReqResp(Object builder) {
@@ -181,15 +307,30 @@ final class ProtobufGenericSender {
         if (reqResp == null) return null;
         try {
             Object wrapper = KavaReflector.readField(reqResp, "b");
-            Object pb = KavaReflector.readField(wrapper, "a");
-            Object initial = null;
-            try {
-                initial = KavaReflector.invoke(KavaReflector.findMethod(pb.getClass(), "initialProtobufBytes"), pb);
-            } catch (Throwable ignored) {
+            if (wrapper == null) {
+                wrapper = KavaReflector.invoke(
+                        KavaReflector.findMethodRecursive(reqResp.getClass(), "getRespObj"),
+                        reqResp);
             }
-            if (initial instanceof byte[]) return (byte[]) initial;
-            Object bytes = KavaReflector.invoke(KavaReflector.findMethod(pb.getClass(), "toByteArray"), pb);
-            return bytes instanceof byte[] ? (byte[]) bytes : null;
+            Object pb = KavaReflector.readField(wrapper, "a");
+            if (pb == null) return null;
+            byte[] initial = invokeByteMethod(pb, "initialProtobufBytes");
+            if (initial != null) return initial;
+            byte[] data = invokeByteMethod(pb, "getData");
+            if (data != null) return data;
+            return invokeByteMethod(pb, "toByteArray");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private byte[] invokeByteMethod(Object target, String methodName) {
+        if (target == null) return null;
+        try {
+            Method method = KavaReflector.findMethodRecursive(target.getClass(), methodName);
+            if (method == null) return null;
+            Object value = KavaReflector.invoke(method, target);
+            return value instanceof byte[] ? (byte[]) value : null;
         } catch (Throwable ignored) {
             return null;
         }

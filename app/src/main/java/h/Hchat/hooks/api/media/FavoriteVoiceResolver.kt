@@ -332,42 +332,11 @@ internal object FavoriteVoiceResolver {
     }
 
     private fun openVfsInputStream(classLoader: ClassLoader, path: String): InputStream? {
-        if (path.isBlank()) return null
-        for (className in arrayOf("com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, classLoader) ?: continue
-            for (methodName in arrayOf("E", "F")) {
-                val method = KavaReflector.findMethod(clazz, methodName, String::class.java) ?: continue
-                val stream = KavaReflector.invoke(method, null, path) as? InputStream
-                if (stream != null) return stream
-            }
-            for (method in KavaReflector.declaredMethods(clazz)) {
-                if (!Modifier.isStatic(method.modifiers)) continue
-                if (method.returnType != InputStream::class.java) continue
-                val types = method.parameterTypes
-                if (types.size != 1 || types[0] != String::class.java) continue
-                val stream = KavaReflector.invoke(method, null, path) as? InputStream
-                if (stream != null) return stream
-            }
-        }
-        return null
+        return WeChatVfsHelper.openRead(null, classLoader, path)
     }
 
     private fun vfsPathExists(classLoader: ClassLoader, path: String, vararg methodNames: String): Boolean {
-        for (className in arrayOf("com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, classLoader) ?: continue
-            for (method in KavaReflector.declaredMethods(clazz)) {
-                if (method.name !in methodNames) continue
-                if (!Modifier.isStatic(method.modifiers)) continue
-                val types = method.parameterTypes
-                if (types.size != 1 || types[0] != String::class.java) continue
-                val value = KavaReflector.invoke(method, null, path)
-                when (value) {
-                    true -> return true
-                    is Number -> if (value.toLong() > 0L) return true
-                }
-            }
-        }
-        return false
+        return WeChatVfsHelper.fileExists(null, classLoader, path)
     }
 
     private fun scanFavoriteVoicePath(classLoader: ClassLoader, source: Any): String? {

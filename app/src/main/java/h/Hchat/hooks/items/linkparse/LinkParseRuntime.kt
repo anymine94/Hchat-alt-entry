@@ -16,7 +16,6 @@ import h.Hchat.hooks.api.model.WeChatMessage
 import h.Hchat.dexkit.DexMethodCache
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.HLog
-import de.robv.android.xposed.XC_MethodHook
 import h.Hchat.preferences.HchatStorage
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.enums.StringMatchType
@@ -141,22 +140,15 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             return false
         }
         if (cached == null) DexMethodCache.save(methodPrefs, runtimeKey, CACHE_MESSAGE_WRITE, method)
-        HookRegistry.get().hook(method, object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                if (stopped) return
+        HookRegistry.get().intercept(method, "link_parse.message_write") { chain ->
+            val capture = if (stopped) null else runCatching {
+                LinkParseWriteGate.capture(settings.enabled(), chain.args.toTypedArray())
+            }.onFailure { HLog.e("[Hchat:LinkParse] 消息写入捕获失败", it) }.getOrNull()
+            val result = chain.proceed()
+            if (!stopped && capture != null) {
                 runCatching {
-                    LinkParseWriteGate.capture(settings.enabled(), param.args)?.let {
-                        param.setObjectExtra(WRITE_CAPTURE_KEY, it)
-                    }
-                }.onFailure { HLog.e("[Hchat:LinkParse] 消息写入捕获失败", it) }
-            }
-
-            override fun afterHookedMethod(param: MethodHookParam) {
-                if (param.hasThrowable() || stopped) return
-                runCatching {
-                    val capture = param.getObjectExtra(WRITE_CAPTURE_KEY) as? LinkParseWriteGate.Capture ?: return
                     LinkParseWriteGate.observe(
-                        result = (param.result as? Number)?.toInt(),
+                        result = (result as? Number)?.toInt(),
                         capture = capture,
                         lookup = { id -> WeChatApis.message().store()?.getMessageById(id) },
                         accept = ::handleMessage,
@@ -164,7 +156,8 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
                     )
                 }.onFailure { HLog.e("[Hchat:LinkParse] 消息写入观察失败", it) }
             }
-        })
+            result
+        }
         messageWriteHookInstalled = true
         info("[Hchat:LinkParse] 消息写入观察已安装")
         return true
@@ -593,31 +586,32 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
             ?: if (allowDexKit) locateShareSendMethodWithDexKit() else null
         if (method == null) return false
         return runCatching {
-            HookRegistry.get().hook(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (stopped || !settings.enabled() || !settings.interceptOriginal()) return
-                    val args = param.args ?: return
-                    val wxMsg = args.getOrNull(0) ?: return
+            HookRegistry.get().intercept(method, "link_parse.share_card") { chain ->
+                if (!stopped && settings.enabled() && settings.interceptOriginal()) {
+                    val args = chain.args
+                    val wxMsg = args.getOrNull(0)
                     val toUser = (args.getOrNull(3) as? String)?.trim().orEmpty()
-                    if (toUser.isBlank()) return
-                    val candidateText = extractShareCardText(wxMsg)
-                    if (candidateText.isBlank()) return
-                    val match = WorkLinkMatcher.find(candidateText) ?: return
-                    if (!settings.enabled(match.platform)) return
-                    param.result = 0
-                    showToast("正在解析并发送...")
-                    submit(
-                        talker = toUser,
-                        match = match,
-                        group = toUser.endsWith("@chatroom"),
-                        outgoing = true,
-                        atMe = false,
-                        key = null,
-                        expiry = 0L,
-                        enqueuedAt = SystemClock.elapsedRealtime()
-                    )
+                    if (wxMsg != null && toUser.isNotBlank()) {
+                        val candidateText = extractShareCardText(wxMsg)
+                        val match = if (candidateText.isNotBlank()) WorkLinkMatcher.find(candidateText) else null
+                        if (match != null && settings.enabled(match.platform)) {
+                            showToast("正在解析并发送...")
+                            submit(
+                                talker = toUser,
+                                match = match,
+                                group = toUser.endsWith("@chatroom"),
+                                outgoing = true,
+                                atMe = false,
+                                key = null,
+                                expiry = 0L,
+                                enqueuedAt = SystemClock.elapsedRealtime()
+                            )
+                            return@intercept 0
+                        }
+                    }
                 }
-            })
+                chain.proceed()
+            }
             shareCardInterceptInstalled = true
             info("[Hchat:LinkParse] 分享卡片拦截已安装: ${method.declaringClass.name}#${method.name}")
             true
@@ -678,7 +672,7 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
     }
 
     private fun extractShareCardText(wxMsg: Any): String {
-        val parts = ArrayList<String>(5)
+        val parts = ArrayList<String>(6)
         val mediaObj = KavaReflector.readField(wxMsg, "mediaObject")
         if (mediaObj != null) {
             for (field in arrayOf("webpageUrl", "videoUrl", "musicUrl", "text")) {
@@ -705,24 +699,27 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         if (!sharePostLoginBypassInstalled) {
             locateSharePostLoginMethod(shareImgClass, allowDexKit)?.let { postLoginMethod ->
                 runCatching {
-                    HookRegistry.get().hook(postLoginMethod, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (stopped || !settings.enabled()) return
-                            val state = param.args?.getOrNull(0) as? Enum<*> ?: return
-                            if (state.ordinal != 0) return
-                            val intent = param.args?.getOrNull(1) as? android.content.Intent ?: return
-                            if (intent.action != android.content.Intent.ACTION_SEND) return
-                            val activity = param.thisObject as? android.app.Activity ?: return
-                            val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
-                            if (text.isBlank()) return
-                            val match = WorkLinkMatcher.find(text) ?: return
-                            if (!settings.enabled(match.platform)) return
-                            if (launchSelectConversationDirectly(shareImgClass, activity, text)) {
-                                param.result = null
-                                info("[Hchat:LinkParse] ShareImgUI#${postLoginMethod.name} 秒开选人页 platform=${match.platform}")
+                    HookRegistry.get().intercept(postLoginMethod, "link_parse.share_post_login") { chain ->
+                        if (!stopped && settings.enabled()) {
+                            val state = chain.args.getOrNull(0) as? Enum<*>
+                            val intent = chain.args.getOrNull(1) as? android.content.Intent
+                            val activity = chain.thisObject as? android.app.Activity
+                            if (state != null && state.ordinal == 0 &&
+                                intent != null && intent.action == android.content.Intent.ACTION_SEND &&
+                                activity != null
+                            ) {
+                                val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
+                                val match = if (text.isNotBlank()) WorkLinkMatcher.find(text) else null
+                                if (match != null && settings.enabled(match.platform) &&
+                                    launchSelectConversationDirectly(shareImgClass, activity, text)
+                                ) {
+                                    info("[Hchat:LinkParse] ShareImgUI#${postLoginMethod.name} 秒开选人页 platform=${match.platform}")
+                                    return@intercept null
+                                }
                             }
                         }
-                    })
+                        chain.proceed()
+                    }
                     sharePostLoginBypassInstalled = true
                     info("[Hchat:LinkParse] ShareImgUI postLogin 绕过已安装: ${postLoginMethod.name}")
                 }.onFailure {
@@ -734,32 +731,34 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         val dealWithTextMethod = locateShareDealWithTextMethod(shareImgClass, allowDexKit) ?: return false
         val oldWayMethod = locateShareOldWayMethod(shareImgClass, allowDexKit) ?: return false
         return runCatching {
-            HookRegistry.get().hook(dealWithTextMethod, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (stopped || !settings.enabled()) return
-                    val action = param.args?.getOrNull(0) as? String ?: return
-                    if (action != android.content.Intent.ACTION_SEND) return
-                    val activity = param.thisObject as? android.app.Activity ?: return
-                    val intent = activity.intent ?: return
-                    val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
-                    if (text.isBlank()) return
-                    val match = WorkLinkMatcher.find(text) ?: return
-                    if (!settings.enabled(match.platform)) return
-                    runCatching {
-                        if (launchSelectConversationDirectly(shareImgClass, activity, text)) {
-                            param.result = null
-                            info("[Hchat:LinkParse] ShareImgUI 秒开选人页 platform=${match.platform}")
-                            return
+            HookRegistry.get().intercept(dealWithTextMethod, "link_parse.share_text_bypass") { chain ->
+                if (!stopped && settings.enabled()) {
+                    val action = chain.args.getOrNull(0) as? String
+                    val activity = chain.thisObject as? android.app.Activity
+                    val intent = activity?.intent
+                    if (action == android.content.Intent.ACTION_SEND && activity != null && intent != null) {
+                        val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.trim().orEmpty()
+                        val match = if (text.isNotBlank()) WorkLinkMatcher.find(text) else null
+                        if (match != null && settings.enabled(match.platform)) {
+                            val handled = runCatching {
+                                if (launchSelectConversationDirectly(shareImgClass, activity, text)) {
+                                    info("[Hchat:LinkParse] ShareImgUI 秒开选人页 platform=${match.platform}")
+                                    true
+                                } else {
+                                    oldWayMethod.isAccessible = true
+                                    oldWayMethod.invoke(activity, intent)
+                                    info("[Hchat:LinkParse] ShareImgUI 跳过外链抓取直走选人页 platform=${match.platform}")
+                                    true
+                                }
+                            }.onFailure {
+                                HLog.e("[Hchat:LinkParse] ShareImgUI 跳过外链抓取失败", it)
+                            }.getOrDefault(false)
+                            if (handled) return@intercept null
                         }
-                        oldWayMethod.isAccessible = true
-                        oldWayMethod.invoke(activity, intent)
-                        param.result = null
-                        info("[Hchat:LinkParse] ShareImgUI 跳过外链抓取直走选人页 platform=${match.platform}")
-                    }.onFailure {
-                        HLog.e("[Hchat:LinkParse] ShareImgUI 跳过外链抓取失败", it)
                     }
                 }
-            })
+                chain.proceed()
+            }
             shareTextBypassInstalled = true
             info("[Hchat:LinkParse] ShareImgUI 外链抓取绕过已安装: ${dealWithTextMethod.name} -> ${oldWayMethod.name}")
             true
@@ -944,7 +943,6 @@ internal class LinkParseRuntime(private val context: FeatureContext) {
         private const val DIRECT_SHARE_APP_MSG_CLASS = "com.tencent.mm.pluginsdk.model.app.k0"
         private const val SHARE_IMG_UI_CLASS = "com.tencent.mm.ui.tools.ShareImgUI"
         private const val WX_MEDIA_MESSAGE_CLASS = "com.tencent.mm.opensdk.modelmsg.WXMediaMessage"
-        private const val WRITE_CAPTURE_KEY = "h.Hchat.link_parse.message_write_capture"
         private const val CACHE_DIR = "Hchat_link_parse"
         private const val CACHE_TTL = 6 * 60 * 60 * 1000L
         private const val MAX_CACHE_BYTES = 256L * 1024 * 1024

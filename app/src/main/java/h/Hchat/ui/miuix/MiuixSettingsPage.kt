@@ -1,5 +1,8 @@
 package h.Hchat.ui.miuix
 
+import h.Hchat.hooks.core.MethodHook
+import h.Hchat.hooks.core.HookRegistry
+import io.github.libxposed.api.XposedInterface.HookHandle
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -133,10 +136,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.rememberScrollState
@@ -301,6 +306,10 @@ import h.Hchat.hooks.items.hotupdate.DisableHotUpdateSettings
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorFeature
 import h.Hchat.hooks.items.hometextcolor.HomeTextColorSettings
 import h.Hchat.hooks.items.inputhint.InputHintFeature
+import h.Hchat.hooks.items.floatingchatfooter.FloatingChatFooterFeature
+import h.Hchat.hooks.items.floatingchattopbar.FloatingChatTopBarFeature
+import h.Hchat.hooks.items.liquidglassmenu.LiquidGlassMenuFeature
+import h.Hchat.hooks.items.quicktoolbar.QuickToolbarFeature
 import h.Hchat.hooks.items.inputhint.InputHintSettings
 import h.Hchat.hooks.items.inputhint.InputHintStats
 import h.Hchat.hooks.items.legacychatinput.LegacyChatInputFeature
@@ -342,6 +351,8 @@ import h.Hchat.hooks.items.messageblock.MessageBlockTemplate
 import h.Hchat.hooks.items.messageforward.MessageForwardFeature
 import h.Hchat.hooks.items.messageforward.MessageForwardSettings
 import h.Hchat.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibFeature
+import h.Hchat.hooks.items.fakeloginversion.FakeLoginVersionFeature
+import h.Hchat.hooks.items.fakeloginversion.FakeLoginVersionSettings
 import h.Hchat.hooks.items.miniprogrambaselib.FakeMiniProgramBaseLibSettings
 import h.Hchat.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsFeature
 import h.Hchat.hooks.items.miniprogramsplashad.SkipGlobalMiniProgramSplashAdsSettings
@@ -513,8 +524,6 @@ import h.Hchat.ui.FeatureSettingsProvider
 import h.Hchat.ui.UIRegistry
 import h.Hchat.utils.KavaReflector
 import h.Hchat.utils.KeywordReplacementRule
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -526,7 +535,6 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.menu.WindowDropdownMenu
@@ -1091,14 +1099,14 @@ object MiuixSettingsPage {
         val configVersion = mutableStateOf(0)
         val settingsBackHandlers = SettingsBackHandlerRegistry()
         lateinit var page: FrameLayout
-        val activityBackHooks = ArrayList<XC_MethodHook.Unhook>()
+        val activityBackHooks = ArrayList<HookHandle>()
         var consumingBack = false
         var closed = false
         var agentExitHandler: (() -> Unit)? = null
         fun unhookActivityBack() {
             activityBackHooks.forEach {
                 try {
-                    it.unhook()
+                    HookRegistry.get().unhook(it)
                 } catch (_: Throwable) {
                 }
             }
@@ -1145,7 +1153,7 @@ object MiuixSettingsPage {
         if (floatingAgent) hostTag.collapseAgent = { closePage() }
         fun installActivityBackHooks() {
             if (activityBackHooks.isNotEmpty()) return
-            val keyHook = object : XC_MethodHook() {
+            val keyHook = object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val event = param.args.firstOrNull { it is KeyEvent } as? KeyEvent ?: return
                     if (event.keyCode != KeyEvent.KEYCODE_BACK || page.parent == null) return
@@ -1155,7 +1163,7 @@ object MiuixSettingsPage {
                     param.result = true
                 }
             }
-            val pressedHook = object : XC_MethodHook() {
+            val pressedHook = object : MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (page.parent == null) return
                     handleBack()
@@ -1164,19 +1172,19 @@ object MiuixSettingsPage {
             }
             listOf(Activity::class.java, activity.javaClass).forEach { clazz ->
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "dispatchKeyEvent", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "dispatchKeyEvent", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onKeyDown", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onKeyDown", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onKeyUp", keyHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onKeyUp", keyHook))
                 } catch (_: Throwable) {
                 }
                 try {
-                    activityBackHooks.addAll(XposedBridge.hookAllMethods(clazz, "onBackPressed", pressedHook))
+                    activityBackHooks.addAll(HookRegistry.get().hookAllMethods(clazz, "onBackPressed", pressedHook))
                 } catch (_: Throwable) {
                 }
             }
@@ -1420,7 +1428,12 @@ internal object AvatarMemoryCache {
             totalBytes -= oldest.next().value.bytes
             oldest.remove()
         }
-        // 缓存淘汰只释放引用；Compose 中仍显示的头像不能主动 recycle。
+    }
+
+    @Synchronized
+    fun clear() {
+        bitmaps.clear()
+        totalBytes = 0L
     }
 }
 
@@ -1477,7 +1490,7 @@ internal object NativeFakeLocationPickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         runCatching {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != FAKE_LOCATION_WECHAT_PICKER_REQUEST_CODE) return
@@ -1593,7 +1606,7 @@ internal object RingtonePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != RINGTONE_SYSTEM_REQUEST_CODE && requestCode != RINGTONE_FILE_REQUEST_CODE) return
@@ -1700,7 +1713,7 @@ internal object ScriptPluginAgentAttachmentPickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCRIPT_AGENT_ATTACHMENT_REQUEST_CODE) return
@@ -1865,7 +1878,7 @@ internal object PluginMarketExtraFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (!hookedClasses.add(clazz)) return
         runCatching {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != PLUGIN_MARKET_EXTRA_FILE_REQUEST_CODE) return
@@ -2002,7 +2015,7 @@ internal object RedPacketReplyFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != REDPACKET_REPLY_FILE_REQUEST_CODE) return
@@ -2115,7 +2128,7 @@ internal object AutoReplyFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != AUTO_REPLY_FILE_REQUEST_CODE) return
@@ -2228,7 +2241,7 @@ internal object ScheduledTaskFilePickerBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCHEDULED_TASK_FILE_REQUEST_CODE) return
@@ -2364,7 +2377,7 @@ internal object AudioTransformDocumentBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != AUDIO_TRANSFORM_INPUT_REQUEST_CODE &&
@@ -2510,7 +2523,7 @@ internal object ScriptPluginDocumentBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != SCRIPT_PLUGIN_EXPORT_REQUEST_CODE &&
@@ -2610,7 +2623,7 @@ internal object ConfigImportExportBridge {
     private fun hookActivityResult(clazz: Class<*>) {
         if (hookedClasses.contains(clazz)) return
         try {
-            XposedBridge.hookAllMethods(clazz, "onActivityResult", object : XC_MethodHook() {
+            HookRegistry.get().hookAllMethods(clazz, "onActivityResult", object : MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val requestCode = param.args.getOrNull(0) as? Int ?: return
                     if (requestCode != CONFIG_EXPORT_REQUEST_CODE && requestCode != CONFIG_IMPORT_REQUEST_CODE) return
@@ -3087,6 +3100,10 @@ internal fun MainSettingsPage(
                         }
                         item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "关于") }
                         item { AboutCard(context) }
+                        item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "项目地址") }
+                        item { ProjectLinksCard(context) }
+                        item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "群组") }
+                        item { GroupLinksCard(context) }
                         item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "配置") }
                         item {
                             ConfigBackupCard(
@@ -3094,8 +3111,6 @@ internal fun MainSettingsPage(
                                 onImported = onConfigImported
                             )
                         }
-                        item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "群组") }
-                        item { GroupLinksCard(context) }
                         item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "致谢") }
                         item { ThanksCard(context) }
                         item {
@@ -3210,6 +3225,10 @@ internal fun practicalFeatureGroups(
                 HomeTextColorFeature.ID,
                 ChatTimeStyleFeature.ID,
                 InputHintFeature.ID,
+                QuickToolbarFeature.ID,
+                FloatingChatFooterFeature.ID,
+                FloatingChatTopBarFeature.ID,
+                LiquidGlassMenuFeature.ID,
                 HideChatAvatarFeature.ID,
                 RoundAvatarFeature.ID,
                 CustomFriendAvatarFeature.ID,
@@ -3239,6 +3258,7 @@ internal fun practicalFeatureGroups(
                 WeChatTabletFeature.ID,
                 DisableHotUpdateFeature.ID,
                 FakeMiniProgramBaseLibFeature.ID,
+                FakeLoginVersionFeature.ID,
                 SkipMiniProgramVideoAdsFeature.ID,
                 SkipGlobalMiniProgramSplashAdsFeature.ID,
                 FakeLocationFeature.ID,
@@ -3840,7 +3860,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         MessageForwardFeature.ID -> listOf("转发", "转发[H]", "朋友圈", "好友", "分享", "群发助手", "好友标签", "朋友圈转发", "个人主页朋友圈")
         SelectedMessagesFeature.ID -> listOf("群发助手", "群发助手[H]", "定时转发[H]", "多选消息", "定时转发", "模块群发", "微信原生群发助手", "群发助手间隔延迟", "群发间隔延迟")
         AutoReplyFeature.ID -> listOf(
-            "自动回复规则", "任意消息", "关键词", "正则", "艾特我", "@我", "艾特全体", "@所有人", "回复步骤", "延迟回复",
+            "自动回复规则", "群聊回复规则", "私聊回复规则", "AI 配置", "任意消息", "关键词", "正则", "艾特我", "@我", "艾特全体", "@所有人", "回复步骤", "延迟回复",
             "回复冷却时间", "冷却秒数", "最大回复次数",
             "小智", "小智AI", "小智回复", "小智语音", "小智语音回复", "小智文字回复", "唤醒词", "语音输入", "TTS",
             "Hermes Agent", "Hermes", "智聊AI", "上下文", "固定ID", "清空上下文", "智谱", "模型", "Agent", "角色", "语音角色", "好友自动化", "新好友打招呼"
@@ -3881,7 +3901,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         TypingReportBlockFeature.ID -> listOf("拦截正在输入上报", "屏蔽正在输入", "正在输入", "输入状态", "输入上报")
         PatBlockFeature.ID -> listOf("禁止拍一拍", "屏蔽拍一拍", "双击头像", "头像双击")
         MessageDetailsSettingsProvider.FEATURE_ID -> listOf(
-            "消息显示时间", "消息显示详情", "消息详情", "消息时间", "消息类型", "时间格式", "时间颜色", "间距", "字体大小"
+            "消息显示时间", "消息显示详情", "消息详情", "消息时间", "消息类型", "时间格式", "时间颜色", "显示位置", "点击显详情"
         )
         GroupMemberHistorySettingsProvider.FEATURE_ID -> listOf("历史发言记录", "群成员历史发言", "群成员资料")
         AtAllNotificationBlockFeature.ID -> listOf("屏蔽艾特所有人", "屏蔽@所有人", "艾特全体", "通知拦截")
@@ -3959,16 +3979,33 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         MomentsFakeCommentSettingsProvider.ID -> listOf("朋友圈伪评论", "伪评论[H]", "使用非好友", "群成员", "多选好友", "全选好友", "随机评论", "添加新评论", "评论池", "评论时间", "评论顺序", "隐藏长按菜单", "自定义文本", "清除伪评论")
         MomentsFakeForwardSettingsProvider.ID -> listOf("朋友圈伪转发", "伪转发[H]", "本地朋友圈", "日期", "时间", "重复转发", "隐藏长按菜单", "自定义文本", "清空伪转发", "调试日志")
         RemoveMomentsAdsFeature.ID -> listOf("去除朋友圈广告", "朋友圈广告", "广告屏蔽")
-        MessageBubbleFeature.ID -> listOf("消息气泡", "聊天气泡", "自定义气泡", "左侧气泡", "右侧气泡", "红包气泡", "转账气泡", "系统消息气泡", "浅色模式", "深色模式", "NinePatch", "九宫格")
+        MessageBubbleFeature.ID -> listOf("消息气泡", "聊天气泡", "液态玻璃", "液态玻璃气泡", "自定义气泡", "左侧气泡", "右侧气泡", "红包气泡", "转账气泡", "系统消息气泡", "浅色模式", "深色模式", "NinePatch", "九宫格")
         MessageTextColorFeature.ID -> listOf("消息文本颜色", "文字颜色", "聊天气泡文字", "取色器", "浅色模式", "深色模式")
         HomeTextColorFeature.ID -> listOf("首页文字颜色", "标题颜色", "副标题颜色", "渐变文字", "微信首页", "通讯录", "发现", "我")
         ChatTimeStyleFeature.ID -> listOf("会话时间样式", "聊天时间", "微信时间", "自定义时间", "隐藏时间", "时间格式")
-        HideChatAvatarFeature.ID -> listOf("隐藏头像", "隐藏自己头像", "隐藏对方头像", "聊天头像", "群聊头像", "私聊头像")
+        HideChatAvatarFeature.ID -> listOf("隐藏头像", "隐藏自己头像", "隐藏对方头像", "聊天头像", "群聊头像", "私聊头像", "私聊隐藏头像", "群聊隐藏头像")
         CustomBottomBarFeature.ID -> listOf(
             "自定义底栏", "底部导航", "微信首页", "修改图标", "修改标题", "隐藏标题", "隐藏底栏"
         )
         FloatingBottomBarSettings.FEATURE_ID -> listOf(
             "悬浮底栏", "底部导航", "微信首页", "液态玻璃", "模糊半径", "隐藏标签", "显示角标", "振动反馈", "振动强度"
+        )
+        QuickToolbarFeature.ID -> listOf(
+            "快捷工具栏", "输入框上方", "液态玻璃", "加号面板", "原生图标", "模糊半径", "折射强度",
+            "边缘色散", "图标大小", "工具栏高度", "圆角半径", "显隐", "排序"
+        )
+        FloatingChatFooterFeature.ID -> listOf(
+            "悬浮聊天底栏", "聊天底栏", "输入框", "液态玻璃", "悬浮", "圆角", "模糊半径",
+            "折射强度", "边缘色散", "悬浮间距", "语音按钮", "表情按钮", "加号按钮",
+            "加号面板", "表情面板", "表情加号分离", "独立胶囊"
+        )
+        FloatingChatTopBarFeature.ID -> listOf(
+            "悬浮聊天顶栏", "聊天顶栏", "顶栏", "标题栏", "会话头像", "顶栏头像", "显示头像", "Telegram", "TG", "液态玻璃",
+            "悬浮", "分离胶囊", "状态栏穿透", "圆角", "模糊半径", "折射强度", "边缘色散"
+        )
+        LiquidGlassMenuFeature.ID -> listOf(
+            "液态玻璃长按菜单", "长按菜单", "弹出菜单", "消息长按", "会话长按", "液态玻璃",
+            "模糊半径", "折射强度", "边缘色散", "白玻璃", "自适应浅色"
         )
         RoundAvatarFeature.ID -> listOf("圆角头像", "圆形头像", "头像圆角", "头像弧度", "朋友圈头像", "公众号头像", "通知头像")
         SettingsFeature.ID -> listOf(
@@ -3997,7 +4034,7 @@ internal fun featureSubSearchTerms(featureId: String): List<String> {
         FakeScanCameraFeature.ID -> listOf("伪造扫码相机", "扫码相机", "扫一扫", "相册扫码", "扫码入口")
         SkipWebRiskSettingsProvider.FEATURE_ID -> listOf("跳过网页风险", "网页风险", "WebView", "风险拦截")
         EditMessageFeature.ID -> listOf("修改聊天记录", "编辑消息", "改消息", "消息XML", "发送XML")
-        ProtobufPacketFeature.ID -> listOf("Protobuf抓包", "Protobuf发包", "抓包", "发包", "pb", "网络包", "重放")
+        ProtobufPacketFeature.ID -> listOf("Protobuf抓包", "Protobuf发包", "抓包", "发包", "定时发包", "定时发送", "pb", "网络包", "重放")
         CrashReportSettingsProvider.ID -> listOf("捕获异常日志", "异常日志", "闪退日志", "Java异常", "Native异常", "ANR", "调试")
         StatusTextLimitFeature.ID -> listOf("解除状态词长度限制", "状态词", "微信状态", "状态长度", "字数限制")
         RealNameTailFeature.ID -> listOf("实名尾巴", "群聊尾巴", "实名后缀", "尾巴格式", "群成员实名")
@@ -4209,7 +4246,6 @@ internal sealed class CustomNotificationRoute {
     data class DefaultEditor(val kind: CustomNotificationDefaultKind) : CustomNotificationRoute()
     data class RuleEditor(val talker: String) : CustomNotificationRoute()
     data class ContactPicker(val request: ContactPickerRequest) : CustomNotificationRoute()
-    data class GroupMemberPicker(val talker: String, val request: GroupMemberPickerRequest) : CustomNotificationRoute()
 }
 
 internal sealed class KeywordNotificationRoute {
@@ -4265,11 +4301,15 @@ internal sealed class AutoReplyStepsRoute {
     data class FavoritePicker(val request: FavoritePickerRequest) : AutoReplyStepsRoute()
 }
 
+private enum class AutoReplyAiTab(val label: String) {
+    XIAOZHI("小智AI"),
+    ZHILIA("智聊AI"),
+    HERMES("Hermes")
+}
+
 internal sealed class AutoReplyAiRoute {
     object Main : AutoReplyAiRoute()
-    object Xiaozhi : AutoReplyAiRoute()
-    object Zhilia : AutoReplyAiRoute()
-    object Hermes : AutoReplyAiRoute()
+    object HermesModels : AutoReplyAiRoute()
     object ZhiliaConfigs : AutoReplyAiRoute()
     object ZhiliaModels : AutoReplyAiRoute()
     data class OptionPicker(val request: OptionPickerRequest) : AutoReplyAiRoute()
@@ -4279,14 +4319,6 @@ internal sealed class RedPacketReplyStepsRoute {
     object Main : RedPacketReplyStepsRoute()
     data class StepEditor(val index: Int) : RedPacketReplyStepsRoute()
     data class FavoritePicker(val request: FavoritePickerRequest) : RedPacketReplyStepsRoute()
-}
-
-internal sealed class MessageBlockContactPickerRoute {
-    object Labels : MessageBlockContactPickerRoute()
-    data class Contacts(
-        val filter: MessageBlockContactFilter,
-        val label: MessageBlockLabelOption?
-    ) : MessageBlockContactPickerRoute()
 }
 
 internal sealed class GroupMemberPickerRoute {
@@ -4371,8 +4403,7 @@ internal fun CustomNotificationRoute.depth(): Int = when (this) {
     is CustomNotificationRoute.DefaultEditor,
     is CustomNotificationRoute.ContactPicker -> 1
     CustomNotificationRoute.BatchEditor,
-    is CustomNotificationRoute.RuleEditor,
-    is CustomNotificationRoute.GroupMemberPicker -> 2
+    is CustomNotificationRoute.RuleEditor -> 2
 }
 
 internal fun KeywordNotificationRoute.depth(): Int = when (this) {
@@ -4417,23 +4448,16 @@ internal fun AutoReplyStepsRoute.depth(): Int = when (this) {
 
 internal fun AutoReplyAiRoute.depth(): Int = when (this) {
     AutoReplyAiRoute.Main -> 0
-    AutoReplyAiRoute.Xiaozhi,
-    AutoReplyAiRoute.Zhilia,
-    AutoReplyAiRoute.Hermes -> 1
+    AutoReplyAiRoute.HermesModels,
     AutoReplyAiRoute.ZhiliaConfigs,
     AutoReplyAiRoute.ZhiliaModels,
-    is AutoReplyAiRoute.OptionPicker -> 2
+    is AutoReplyAiRoute.OptionPicker -> 1
 }
 
 internal fun RedPacketReplyStepsRoute.depth(): Int = when (this) {
     RedPacketReplyStepsRoute.Main -> 0
     is RedPacketReplyStepsRoute.StepEditor -> 1
     is RedPacketReplyStepsRoute.FavoritePicker -> 2
-}
-
-internal fun MessageBlockContactPickerRoute.depth(): Int = when (this) {
-    MessageBlockContactPickerRoute.Labels -> 0
-    is MessageBlockContactPickerRoute.Contacts -> if (label == null) 0 else 1
 }
 
 internal fun GroupMemberPickerRoute.depth(): Int = when (this) {
@@ -4556,7 +4580,7 @@ internal fun GiftMiuixPage(
     onBack: () -> Unit
 ) {
     val sp = remember { HchatStorage.preferences(context, GiftSettings.PREFS_NAME) }
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("领取设置", "领取统计")
     val scrollBehavior = MiuixScrollBehavior()
     val timeFormat = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
     var successCount by remember { mutableStateOf(sp.getInt(GiftSettings.KEY_SUCCESS, 0)) }
@@ -4571,63 +4595,61 @@ internal fun GiftMiuixPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
+            tabs = tabs,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "自动领取") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        sp,
-                        GiftSettings.KEY_ENABLE,
-                        "自动抢礼物",
-                        "收到礼物消息时自动静默领取",
-                        false
-                    )
-                    SwitchRow(
-                        sp,
-                        GiftSettings.KEY_LOG_ENABLE,
-                        "记录日志",
-                        "在 LSPosed 日志中输出领取过程，便于排查问题",
-                        false
-                    )
+            if (tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            sp,
+                            GiftSettings.KEY_ENABLE,
+                            "自动抢礼物",
+                            "收到礼物消息时自动静默领取",
+                            false
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            sp,
+                            GiftSettings.KEY_LOG_ENABLE,
+                            "记录日志",
+                            "在 LSPosed 日志中输出领取过程，便于排查问题",
+                            false
+                        )
+                        InsetDivider()
+                        InputRow(
+                            title = "延迟领取",
+                            summary = "收到礼物后延迟多少毫秒再领取，0 为立即领取",
+                            value = delayText,
+                            onValueChange = { raw ->
+                                val text = raw.filter { it.isDigit() }.take(6)
+                                delayText = text
+                                sp.edit()
+                                    .putInt(GiftSettings.KEY_DELAY_VALUE, text.toIntOrNull() ?: 0)
+                                    .putInt(GiftSettings.KEY_DELAY_UNIT, 0)
+                                    .apply()
+                            }
+                        )
+                    }
                 }
-            }
-            item { SmallTitle(text = "领取设置") }
-            item {
-                SettingsCard {
-                    InputRow(
-                        title = "延迟领取",
-                        summary = "收到礼物后延迟多少毫秒再领取，0 为立即领取",
-                        value = delayText,
-                        onValueChange = { raw ->
-                            val text = raw.filter { it.isDigit() }.take(6)
-                            delayText = text
-                            sp.edit()
-                                .putInt(GiftSettings.KEY_DELAY_VALUE, text.toIntOrNull() ?: 0)
-                                .putInt(GiftSettings.KEY_DELAY_UNIT, 0)
-                                .apply()
+            } else {
+                item {
+                    SettingsCard {
+                        InfoRow("成功", successCount.toString())
+                        InfoRow("失败", failedCount.toString())
+                        InfoRow("最近订单", lastOrder.ifEmpty { "无" })
+                        InfoRow("最近时间", if (lastTime > 0L) timeFormat.format(Date(lastTime)) else "无")
+                        InfoRow("刷新统计", "") {
+                            successCount = sp.getInt(GiftSettings.KEY_SUCCESS, 0)
+                            failedCount = sp.getInt(GiftSettings.KEY_FAILED, 0)
+                            lastOrder = sp.getString(GiftSettings.KEY_LAST_ORDER, "").orEmpty()
+                            lastTime = sp.getLong(GiftSettings.KEY_LAST_TIME, 0L)
                         }
-                    )
-                }
-            }
-            item { SmallTitle(text = "领取统计") }
-            item {
-                SettingsCard {
-                    InfoRow("成功", successCount.toString())
-                    InfoRow("失败", failedCount.toString())
-                    InfoRow("最近订单", lastOrder.ifEmpty { "无" })
-                    InfoRow("最近时间", if (lastTime > 0L) timeFormat.format(Date(lastTime)) else "无")
-                    InfoRow("刷新统计", "") {
-                        successCount = sp.getInt(GiftSettings.KEY_SUCCESS, 0)
-                        failedCount = sp.getInt(GiftSettings.KEY_FAILED, 0)
-                        lastOrder = sp.getString(GiftSettings.KEY_LAST_ORDER, "").orEmpty()
-                        lastTime = sp.getLong(GiftSettings.KEY_LAST_TIME, 0L)
                     }
                 }
             }
@@ -4702,7 +4724,7 @@ internal fun FeatureSettingsPage(
             provider = provider,
             key = HchatExtraSettings.KEY_SKIP_WEB_RISK,
             defaultValue = HchatExtraSettings.DEFAULT_SKIP_WEB_RISK,
-            summary = "跳过微信 WebView 高风险网页拦截提示",
+            summary = "跳过微信网页风险拦截与跳转确认提示，强制继续访问目标网页",
             onBack = onBack
         )
         QuickMarkReadFeature.ID -> QuickMarkReadMiuixPage(context, provider, onBack)
@@ -4723,7 +4745,7 @@ internal fun FeatureSettingsPage(
             provider = provider,
             key = EmojiCollectionLimitFeature.KEY_ENABLED,
             defaultValue = EmojiCollectionLimitFeature.DEFAULT_ENABLED,
-            summary = "将本机收藏上限提高到 5000。仅支持微信 8.0.80（3220），云同步仍受微信限制。",
+            summary = "将本机收藏上限提高到 5000。支持微信 8.0.80/8.0.81，云同步仍受微信限制。",
             onBack = onBack,
             useFeaturePrefs = true
         )
@@ -4733,6 +4755,7 @@ internal fun FeatureSettingsPage(
         FakeVoiceDurationFeature.ID -> FakeVoiceDurationMiuixPage(context, provider, onBack)
         VoicePreviewFeature.ID -> VoicePreviewMiuixPage(context, provider, onBack)
         FakeMiniProgramBaseLibFeature.ID -> FakeMiniProgramBaseLibMiuixPage(context, provider, onBack)
+        FakeLoginVersionFeature.ID -> FakeLoginVersionMiuixPage(context, provider, onBack)
         SkipMiniProgramVideoAdsFeature.ID -> SkipMiniProgramVideoAdsMiuixPage(context, provider, onBack)
         SkipGlobalMiniProgramSplashAdsFeature.ID -> SkipGlobalMiniProgramSplashAdsMiuixPage(context, provider, onBack)
         FakeLocationFeature.ID -> FakeLocationMiuixPage(context, provider, onBack)
@@ -4744,6 +4767,10 @@ internal fun FeatureSettingsPage(
         InputHintFeature.ID -> InputHintMiuixPage(context, provider, onBack)
         LegacyChatInputFeature.ID -> LegacyChatInputMiuixPage(context, provider, onBack)
         LinkParseFeature.ID -> LinkParseMiuixPage(context, provider, onBack)
+        QuickToolbarFeature.ID -> QuickToolbarMiuixPage(context, provider, onBack)
+        FloatingChatFooterFeature.ID -> FloatingChatFooterMiuixPage(context, provider, onBack)
+        FloatingChatTopBarFeature.ID -> FloatingChatTopBarMiuixPage(context, provider, onBack)
+        LiquidGlassMenuFeature.ID -> LiquidGlassMenuMiuixPage(context, provider, onBack)
         HideChatAvatarFeature.ID -> HideChatAvatarMiuixPage(context, provider, onBack)
         CustomBottomBarFeature.ID -> CustomBottomBarMiuixPage(context, provider, onBack)
         FloatingBottomBarSettings.FEATURE_ID -> FloatingBottomBarMiuixPage(context, provider, onBack)
@@ -4853,7 +4880,7 @@ internal fun SelectedMessagesMiuixPage(
     }
     var channel by remember { mutableStateOf(SelectedMessagesRuntimeCoordinator.CHANNEL_MODULE) }
     val mainListState = rememberLazyListState()
-    val editorListState = rememberLazyListState()
+    val editorTabs = rememberSettingsTabs("发送设置", "发送内容")
 
     fun validationError(): String? {
         return SelectedMessagesRuntimeCoordinator.validationError(
@@ -4864,6 +4891,7 @@ internal fun SelectedMessagesMiuixPage(
 
     fun openContactPicker() {
         validationError()?.let {
+            editorTabs.selectedIndex = 1
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
             return
         }
@@ -4871,8 +4899,10 @@ internal fun SelectedMessagesMiuixPage(
     }
 
     fun startSend() {
-        val error = validationError() ?: if (draft.targetIds.isEmpty()) "请选择群发对象" else null
+        val contentError = validationError()
+        val error = contentError ?: if (draft.targetIds.isEmpty()) "请选择群发对象" else null
         if (error != null) {
+            editorTabs.selectedIndex = if (contentError != null) 1 else 0
             Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
             return
         }
@@ -4910,7 +4940,7 @@ internal fun SelectedMessagesMiuixPage(
                 SelectedMessagesCustomEditorPage(
                     draft = draft,
                     channel = channel,
-                    listState = editorListState,
+                    tabs = editorTabs,
                     onBack = { route = SelectedMessagesRoute.Main },
                     onDraftChange = { draft = it },
                     onChannelChange = { next ->
@@ -5083,7 +5113,7 @@ internal fun SelectedMessagesMainPage(
 internal fun SelectedMessagesCustomEditorPage(
     draft: ScheduledTaskItem,
     channel: Int,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onBack: () -> Unit,
     onDraftChange: (ScheduledTaskItem) -> Unit,
     onChannelChange: (Int) -> Unit,
@@ -5108,77 +5138,79 @@ internal fun SelectedMessagesCustomEditorPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
+            tabs = tabs,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "发送目标") }
-            item {
-                SettingsCard {
-                    PopupChoiceRow(
-                        title = "发送通道",
-                        summary = selectedMessagesChannelLabel(channel),
-                        options = selectedMessagesChannelChoices(),
-                        currentValue = channel.toString(),
-                        onValueChanged = { value ->
-                            onChannelChange(
-                                value.toIntOrNull()
-                                    ?: SelectedMessagesRuntimeCoordinator.CHANNEL_MODULE
-                            )
-                        }
-                    )
-                    InsetDivider()
-                    ActionRow(
-                        if (official) "选择好友" else "选择聊天",
-                        scheduledTaskTargetSummary(draft.targetIds)
-                    ) {
-                        onPickTargets()
-                    }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "发送内容") }
-            item {
-                SettingsCard {
-                    ScheduledTaskChatContentRows(
-                        task = draft,
-                        onTaskChange = onDraftChange,
-                        onPickFiles = onPickFiles,
-                        onPickFavorite = onPickFavorite,
-                        massSendOnly = official
-                    )
-                }
-            }
-            if (!official) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "发送节奏") }
+            if (tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "发送目标") }
                 item {
                     SettingsCard {
-                        NumberInputRow(
-                            "聊天间隔",
-                            "单位秒，多个聊天之间的等待时间",
-                            draft.intervalSeconds.toString()
-                        ) {
-                            onDraftChange(
-                                draft.copy(intervalSeconds = it.toIntOrNull()?.coerceIn(0, 3600) ?: 0)
-                            )
-                        }
-                        if (items.size > 1) {
-                            InsetDivider()
-                            NumberInputRow(
-                                scheduledTaskItemIntervalTitle(),
-                                "单位秒，同一聊天连续发送的等待时间",
-                                draft.mediaIntervalSeconds.toString()
-                            ) {
-                                onDraftChange(
-                                    draft.copy(
-                                        mediaIntervalSeconds = it.toIntOrNull()?.coerceIn(0, 3600) ?: 0
-                                    )
+                        PopupChoiceRow(
+                            title = "发送通道",
+                            summary = selectedMessagesChannelLabel(channel),
+                            options = selectedMessagesChannelChoices(),
+                            currentValue = channel.toString(),
+                            onValueChanged = { value ->
+                                onChannelChange(
+                                    value.toIntOrNull()
+                                        ?: SelectedMessagesRuntimeCoordinator.CHANNEL_MODULE
                                 )
                             }
+                        )
+                        InsetDivider()
+                        ActionRow(
+                            if (official) "选择好友" else "选择聊天",
+                            scheduledTaskTargetSummary(draft.targetIds)
+                        ) {
+                            onPickTargets()
                         }
+                    }
+                }
+                if (!official) {
+                    item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "发送节奏") }
+                    item {
+                        SettingsCard {
+                            NumberInputRow(
+                                "聊天间隔",
+                                "单位秒，多个聊天之间的等待时间",
+                                draft.intervalSeconds.toString()
+                            ) {
+                                onDraftChange(
+                                    draft.copy(intervalSeconds = it.toIntOrNull()?.coerceIn(0, 3600) ?: 0)
+                                )
+                            }
+                            if (items.size > 1) {
+                                InsetDivider()
+                                NumberInputRow(
+                                    scheduledTaskItemIntervalTitle(),
+                                    "单位秒，同一聊天连续发送的等待时间",
+                                    draft.mediaIntervalSeconds.toString()
+                                ) {
+                                    onDraftChange(
+                                        draft.copy(
+                                            mediaIntervalSeconds = it.toIntOrNull()?.coerceIn(0, 3600) ?: 0
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    SettingsCard {
+                        ScheduledTaskChatContentRows(
+                            task = draft,
+                            onTaskChange = onDraftChange,
+                            onPickFiles = onPickFiles,
+                            onPickFavorite = onPickFavorite,
+                            massSendOnly = official
+                        )
                     }
                 }
             }
@@ -5393,7 +5425,7 @@ internal fun StatusTextLimitMiuixPage(
                         sp,
                         StatusTextLimitSettings.KEY_ENABLE,
                         "解除状态词长度限制",
-                        "开启后个人状态词可超过微信默认 10 字限制",
+                        "切换后免重启，重新打开个人状态编辑页生效",
                         StatusTextLimitSettings.DEFAULT_ENABLE
                     )
                 }
@@ -5895,7 +5927,7 @@ internal fun LegacyChatInputMiuixPage(
                         sp,
                         LegacyChatInputSettings.KEY_ENABLE,
                         provider.title(),
-                        "使用微信 8.0.80（3220）的原生旧版输入栏配置。此项独立于输入框提示；切换后重新打开会话以重建输入区。",
+                        "使用微信 8.0.80/8.0.81 的原生旧版输入栏配置。此项独立于输入框提示；切换后重新打开会话以重建输入区。",
                         LegacyChatInputSettings.DEFAULT_ENABLE
                     )
                 }
@@ -6258,6 +6290,7 @@ internal fun MomentsAutoLikeMiuixPage(
 ) {
     val sp = remember { HchatStorage.preferences(context, MomentsAutoLikeSettings.PREFS_NAME) }
     var route by remember { mutableStateOf<MomentsAutoLikeRoute>(MomentsAutoLikeRoute.Main) }
+    val tabs = rememberSettingsTabs("基础设置", "名单过滤", "内容过滤", "运行记录")
     var whitelist by remember { mutableStateOf(parseIds(sp.getString(MomentsAutoLikeSettings.KEY_WHITELIST, "").orEmpty())) }
     var blacklist by remember { mutableStateOf(parseIds(sp.getString(MomentsAutoLikeSettings.KEY_BLACKLIST, "").orEmpty())) }
 
@@ -6268,6 +6301,7 @@ internal fun MomentsAutoLikeMiuixPage(
     ) { current ->
         when (current) {
             MomentsAutoLikeRoute.Main -> MomentsAutoLikeMainPage(
+                tabs = tabs,
                 provider = provider,
                 sp = sp,
                 whitelist = whitelist,
@@ -6310,6 +6344,7 @@ internal fun MomentsAutoLikeMiuixPage(
 
 @Composable
 internal fun MomentsAutoLikeMainPage(
+    tabs: SettingsTabsState,
     provider: FeatureSettingsProvider,
     sp: SharedPreferences,
     whitelist: Set<String>,
@@ -6379,7 +6414,6 @@ internal fun MomentsAutoLikeMainPage(
         listMode == MomentsAutoLikeSettings.LIST_WHITELIST && list.isEmpty() -> "未选择好友，自动点赞不会执行"
         else -> "已选择 ${list.size} 位好友"
     }
-    val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -6388,37 +6422,40 @@ internal fun MomentsAutoLikeMainPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "自动点赞") }
-            item {
-                SettingsCard {
-                    SwitchRow(enabled, "朋友圈自动点赞", "按下方规则处理新获取的朋友圈") {
-                        enabled = it
-                        sp.edit()
-                            .putBoolean(MomentsAutoLikeSettings.KEY_ENABLE, it)
-                            .putLong(
-                                MomentsAutoLikeSettings.KEY_ENABLED_AT_SECONDS,
-                                if (it) System.currentTimeMillis() / 1000L else 0L
-                            )
-                            .apply()
-                    }
-                    if (enabled) {
-                        InsetDivider()
-                        SwitchRow(likeSelf, "点赞自己的朋友圈", "自己的朋友圈不受好友名单限制") {
-                            likeSelf = it
-                            sp.edit().putBoolean(MomentsAutoLikeSettings.KEY_LIKE_SELF, it).apply()
+            if (!enabled || tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "自动点赞") }
+                item {
+                    SettingsCard {
+                        SwitchRow(enabled, "朋友圈自动点赞", "按已设规则处理新获取的朋友圈") {
+                            enabled = it
+                            sp.edit()
+                                .putBoolean(MomentsAutoLikeSettings.KEY_ENABLE, it)
+                                .putLong(
+                                    MomentsAutoLikeSettings.KEY_ENABLED_AT_SECONDS,
+                                    if (it) System.currentTimeMillis() / 1000L else 0L
+                                )
+                                .apply()
+                        }
+                        if (enabled) {
+                            InsetDivider()
+                            SwitchRow(likeSelf, "点赞自己的朋友圈", "自己的朋友圈不受好友名单限制") {
+                                likeSelf = it
+                                sp.edit().putBoolean(MomentsAutoLikeSettings.KEY_LIKE_SELF, it).apply()
+                            }
                         }
                     }
                 }
             }
-            if (enabled) {
+            if (enabled && tabs.selectedIndex == 1) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "好友范围") }
                 item {
                     SettingsCard {
@@ -6450,6 +6487,8 @@ internal fun MomentsAutoLikeMainPage(
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 0) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "执行时间") }
                 item {
                     SettingsCard {
@@ -6516,6 +6555,8 @@ internal fun MomentsAutoLikeMainPage(
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 2) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "内容过滤") }
                 item {
                     SettingsCard {
@@ -6592,6 +6633,8 @@ internal fun MomentsAutoLikeMainPage(
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 3) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行记录") }
                 item {
                     SettingsCard {
@@ -6636,6 +6679,7 @@ internal object MomentsAutoCommentPage {
     ) {
     val sp = remember { HchatStorage.preferences(context, MomentsAutoCommentSettings.PREFS_NAME) }
     var route by remember { mutableStateOf<MomentsAutoCommentRoute>(MomentsAutoCommentRoute.Main) }
+    val tabs = rememberSettingsTabs("基础设置", "评论内容", "过滤规则", "运行记录")
     var whitelist by remember { mutableStateOf(parseIds(sp.getString(MomentsAutoCommentSettings.KEY_WHITELIST, "").orEmpty())) }
     var blacklist by remember { mutableStateOf(parseIds(sp.getString(MomentsAutoCommentSettings.KEY_BLACKLIST, "").orEmpty())) }
 
@@ -6646,6 +6690,7 @@ internal object MomentsAutoCommentPage {
     ) { current ->
         when (current) {
             MomentsAutoCommentRoute.Main -> MainPage(
+                tabs = tabs,
                 provider = provider,
                 sp = sp,
                 whitelist = whitelist,
@@ -6688,6 +6733,7 @@ internal object MomentsAutoCommentPage {
 
     @Composable
     private fun MainPage(
+        tabs: SettingsTabsState,
         provider: FeatureSettingsProvider,
         sp: SharedPreferences,
         whitelist: Set<String>,
@@ -6778,7 +6824,6 @@ internal object MomentsAutoCommentPage {
         listMode == MomentsAutoCommentSettings.LIST_WHITELIST && list.isEmpty() -> "未选择好友，自动评论不会执行"
         else -> "已选择 ${list.size} 位好友"
     }
-    val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -6787,29 +6832,42 @@ internal object MomentsAutoCommentPage {
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "自动评论") }
-            item {
-                SettingsCard {
-                    SwitchRow(enabled, "朋友圈自动评论", "按下方规则处理新获取的朋友圈") {
-                        enabled = it
-                        sp.edit()
-                            .putBoolean(MomentsAutoCommentSettings.KEY_ENABLE, it)
-                            .putLong(
-                                MomentsAutoCommentSettings.KEY_ENABLED_AT_SECONDS,
-                                if (it) System.currentTimeMillis() / 1000L else 0L
-                            )
-                            .apply()
+            if (!enabled || tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "自动评论") }
+                item {
+                    SettingsCard {
+                        SwitchRow(enabled, "朋友圈自动评论", "按已设规则处理新获取的朋友圈") {
+                            enabled = it
+                            sp.edit()
+                                .putBoolean(MomentsAutoCommentSettings.KEY_ENABLE, it)
+                                .putLong(
+                                    MomentsAutoCommentSettings.KEY_ENABLED_AT_SECONDS,
+                                    if (it) System.currentTimeMillis() / 1000L else 0L
+                                )
+                                .apply()
+                        }
+                        if (enabled) {
+                            InsetDivider()
+                            SwitchRow(commentSelf, "评论自己的朋友圈", "自己的朋友圈不受好友名单限制") {
+                                commentSelf = it
+                                sp.edit().putBoolean(MomentsAutoCommentSettings.KEY_COMMENT_SELF, it).apply()
+                            }
+                        }
                     }
-                    if (enabled) {
-                        InsetDivider()
+                }
+            }
+            if (enabled && tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
                         VariableInputRow(
                             title = "评论内容",
                             summary = if (commentContent.isBlank()) "需要填写" else "点击下方中文变量插入到光标位置",
@@ -6840,15 +6898,10 @@ internal object MomentsAutoCommentPage {
                                 }
                             }
                         }
-                        InsetDivider()
-                        SwitchRow(commentSelf, "评论自己的朋友圈", "自己的朋友圈不受好友名单限制") {
-                            commentSelf = it
-                            sp.edit().putBoolean(MomentsAutoCommentSettings.KEY_COMMENT_SELF, it).apply()
-                        }
                     }
                 }
             }
-            if (enabled) {
+            if (enabled && tabs.selectedIndex == 2) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "好友范围") }
                 item {
                     SettingsCard {
@@ -6880,6 +6933,8 @@ internal object MomentsAutoCommentPage {
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 0) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "执行时间") }
                 item {
                     SettingsCard {
@@ -6946,6 +7001,8 @@ internal object MomentsAutoCommentPage {
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 2) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "内容过滤") }
                 item {
                     SettingsCard {
@@ -7022,6 +7079,8 @@ internal object MomentsAutoCommentPage {
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 3) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行记录") }
                 item {
                     SettingsCard {
@@ -7086,7 +7145,7 @@ internal fun MomentsAutoForwardMiuixPage(
             )
         )
     }
-    val mainListState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("转发设置", "内容处理", "运行记录")
 
     SettingsRouteTransition(
         targetState = route,
@@ -7097,7 +7156,7 @@ internal fun MomentsAutoForwardMiuixPage(
             MomentsAutoForwardRoute.Main -> MomentsAutoForwardMainPage(
                 provider = provider,
                 sp = sp,
-                listState = mainListState,
+                tabs = tabs,
                 targetCount = targets.size,
                 replacementRuleCount = replacementRules.size,
                 onBack = onBack,
@@ -7149,7 +7208,7 @@ internal fun MomentsAutoForwardMiuixPage(
 internal fun MomentsAutoForwardMainPage(
     provider: FeatureSettingsProvider,
     sp: SharedPreferences,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     targetCount: Int,
     replacementRuleCount: Int,
     onBack: () -> Unit,
@@ -7344,30 +7403,33 @@ internal fun MomentsAutoForwardMainPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "自动转发") }
-            item {
-                SettingsCard {
-                    SwitchRow(enabled, "朋友圈自动转发", "按规则静默转发指定好友的新朋友圈") {
-                        enabled = it
-                        sp.edit()
-                            .putBoolean(MomentsAutoForwardSettings.KEY_ENABLE, it)
-                            .putLong(
-                                MomentsAutoForwardSettings.KEY_ENABLED_AT_SECONDS,
-                                if (it) System.currentTimeMillis() / 1000L else 0L
-                            )
-                            .apply()
+            if (!enabled || tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "自动转发") }
+                item {
+                    SettingsCard {
+                        SwitchRow(enabled, "朋友圈自动转发", "按规则静默转发指定好友的新朋友圈") {
+                            enabled = it
+                            sp.edit()
+                                .putBoolean(MomentsAutoForwardSettings.KEY_ENABLE, it)
+                                .putLong(
+                                    MomentsAutoForwardSettings.KEY_ENABLED_AT_SECONDS,
+                                    if (it) System.currentTimeMillis() / 1000L else 0L
+                                )
+                                .apply()
+                        }
                     }
                 }
             }
-            if (enabled) {
+            if (enabled && tabs.selectedIndex == 0) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "转发好友") }
                 item {
                     SettingsCard {
@@ -7488,6 +7550,8 @@ internal fun MomentsAutoForwardMainPage(
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 1) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "内容处理") }
                 item {
                     SettingsCard {
@@ -7572,6 +7636,8 @@ internal fun MomentsAutoForwardMainPage(
                         }
                     }
                 }
+            }
+            if (enabled && tabs.selectedIndex == 2) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行记录") }
                 item {
                     SettingsCard {
@@ -8158,6 +8224,7 @@ internal fun MomentsPostNotificationMiuixPage(
     onBack: () -> Unit
 ) {
     val sp = remember { HchatStorage.preferences(context, MomentsPostNotificationSettings.PREFS_NAME) }
+    val tabs = rememberSettingsTabs("发布提醒", "提醒模板")
     var route by remember { mutableStateOf<MomentsPostNotificationRoute>(MomentsPostNotificationRoute.Main) }
     var targets by remember {
         mutableStateOf(parseIds(sp.getString(MomentsPostNotificationSettings.KEY_TARGETS, "").orEmpty()))
@@ -8171,6 +8238,7 @@ internal fun MomentsPostNotificationMiuixPage(
             MomentsPostNotificationRoute.Main -> MomentsPostNotificationMainPage(
                 provider = provider,
                 sp = sp,
+                tabs = tabs,
                 targetCount = targets.size,
                 onBack = onBack,
                 onPickTargets = {
@@ -8204,6 +8272,7 @@ internal fun MomentsPostNotificationMiuixPage(
 internal fun MomentsPostNotificationMainPage(
     provider: FeatureSettingsProvider,
     sp: SharedPreferences,
+    tabs: SettingsTabsState,
     targetCount: Int,
     onBack: () -> Unit,
     onPickTargets: () -> Unit
@@ -8224,7 +8293,7 @@ internal fun MomentsPostNotificationMainPage(
     var toastTemplate by remember {
         mutableStateOf(sp.getString(MomentsPostNotificationSettings.KEY_TOAST_TEMPLATE, MomentsPostNotificationSettings.DEFAULT_TOAST_TEMPLATE).orEmpty())
     }
-    val listState = rememberLazyListState()
+    val hasTemplates = enabled && (systemNotification || toast)
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
         title = provider.title(),
@@ -8232,45 +8301,45 @@ internal fun MomentsPostNotificationMainPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
+            tabs = tabs,
+            showTabs = hasTemplates,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "发布提醒") }
-            item {
-                SettingsCard {
-                    SwitchRow(enabled, "朋友圈发布通知", "指定好友发布新朋友圈时提醒") {
-                        enabled = it
-                        sp.edit()
-                            .putBoolean(MomentsPostNotificationSettings.KEY_ENABLE, it)
-                            .putLong(
-                                MomentsPostNotificationSettings.KEY_ENABLED_AT_SECONDS,
-                                if (it) System.currentTimeMillis() / 1000L else 0L
-                            )
-                            .apply()
-                    }
-                    if (enabled) {
-                        InsetDivider()
-                        ActionRow("提醒好友", if (targetCount == 0) "未选择好友" else "已选择 $targetCount 位好友", onPickTargets)
-                        InsetDivider()
-                        SwitchRow(systemNotification, "系统通知", "显示在系统通知栏") {
-                            systemNotification = it
-                            sp.edit().putBoolean(MomentsPostNotificationSettings.KEY_SYSTEM_NOTIFICATION, it).apply()
+            if (!hasTemplates || tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(enabled, "朋友圈发布通知", "指定好友发布新朋友圈时提醒") {
+                            enabled = it
+                            sp.edit()
+                                .putBoolean(MomentsPostNotificationSettings.KEY_ENABLE, it)
+                                .putLong(
+                                    MomentsPostNotificationSettings.KEY_ENABLED_AT_SECONDS,
+                                    if (it) System.currentTimeMillis() / 1000L else 0L
+                                )
+                                .apply()
                         }
-                        InsetDivider()
-                        SwitchRow(toast, "Toast提醒", "在微信界面短暂显示提醒") {
-                            toast = it
-                            sp.edit().putBoolean(MomentsPostNotificationSettings.KEY_TOAST, it).apply()
+                        if (enabled) {
+                            InsetDivider()
+                            ActionRow("提醒好友", if (targetCount == 0) "未选择好友" else "已选择 $targetCount 位好友", onPickTargets)
+                            InsetDivider()
+                            SwitchRow(systemNotification, "系统通知", "显示在系统通知栏") {
+                                systemNotification = it
+                                sp.edit().putBoolean(MomentsPostNotificationSettings.KEY_SYSTEM_NOTIFICATION, it).apply()
+                            }
+                            InsetDivider()
+                            SwitchRow(toast, "Toast提醒", "在微信界面短暂显示提醒") {
+                                toast = it
+                                sp.edit().putBoolean(MomentsPostNotificationSettings.KEY_TOAST, it).apply()
+                            }
                         }
                     }
                 }
-            }
-            if (enabled && (systemNotification || toast)) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "提醒模板") }
+            } else {
                 item {
                     SettingsCard {
                         if (systemNotification) {
@@ -8699,7 +8768,7 @@ internal fun MomentsFakeInteractionMiuixPage(
             )
         )
     }
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("基础设置", "管理操作")
     val scrollBehavior = MiuixScrollBehavior()
 
     PageScaffold(
@@ -8708,16 +8777,15 @@ internal fun MomentsFakeInteractionMiuixPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = provider.title()) }
-            item {
+            if (tabs.selectedIndex == 0) item {
                 SettingsCard {
                     SwitchRow(
                         checked = enabled,
@@ -8730,7 +8798,7 @@ internal fun MomentsFakeInteractionMiuixPage(
                     }
                 }
             }
-            if (enabled && isLike) {
+            if (tabs.selectedIndex == 0 && enabled && isLike) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "生成方式") }
                 item {
                     SettingsCard {
@@ -8804,7 +8872,7 @@ internal fun MomentsFakeInteractionMiuixPage(
                     }
                 }
             }
-            if (enabled && !isLike && !isForward) {
+            if (tabs.selectedIndex == 0 && enabled && !isLike && !isForward) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "评论人范围") }
                 item {
                     SettingsCard {
@@ -8871,7 +8939,7 @@ internal fun MomentsFakeInteractionMiuixPage(
                     }
                 }
             }
-            if (enabled) {
+            if (tabs.selectedIndex == 0 && enabled) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "长按菜单") }
                 item {
                     SettingsCard {
@@ -8906,6 +8974,7 @@ internal fun MomentsFakeInteractionMiuixPage(
                     }
                 }
             }
+            if (tabs.selectedIndex == 0) return@SettingsTabColumn
             if (isForward) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "诊断") }
                 item {
@@ -9228,7 +9297,7 @@ internal fun RemoveMomentsAdsMiuixPage(
                         sp,
                         RemoveMomentsAdsSettings.KEY_ENABLE,
                         "去除朋友圈广告",
-                        "阻止朋友圈广告信息解析和展示",
+                        "切换后免重启，对新加载的朋友圈内容生效",
                         RemoveMomentsAdsSettings.DEFAULT_ENABLE
                     )
                 }
@@ -9338,38 +9407,6 @@ internal fun MessageDetailsConfigPage(
             )
         )
     }
-    var marginLeft by remember {
-        mutableStateOf(
-            sp.getInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_LEFT,
-                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL
-            ).toString()
-        )
-    }
-    var marginTop by remember {
-        mutableStateOf(
-            sp.getInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_TOP,
-                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL
-            ).toString()
-        )
-    }
-    var marginRight by remember {
-        mutableStateOf(
-            sp.getInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_RIGHT,
-                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL
-            ).toString()
-        )
-    }
-    var marginBottom by remember {
-        mutableStateOf(
-            sp.getInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_BOTTOM,
-                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL
-            ).toString()
-        )
-    }
     var lightBg by remember {
         mutableStateOf(
             sp.getString(
@@ -9418,12 +9455,52 @@ internal fun MessageDetailsConfigPage(
             ).orEmpty()
         )
     }
+    var position by remember {
+        mutableStateOf(
+            sp.getString(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_POSITION,
+                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_POSITION
+            ).orEmpty().ifBlank { HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_POSITION }
+        )
+    }
+    var avatarGap by remember {
+        mutableStateOf(
+            sp.getInt(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_AVATAR_GAP,
+                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_AVATAR_GAP
+            ).toString()
+        )
+    }
+    var leftMargin by remember {
+        mutableStateOf(
+            sp.getInt(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_LEFT_MARGIN,
+                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LEFT_MARGIN
+            ).toString()
+        )
+    }
+    var rightMargin by remember {
+        mutableStateOf(
+            sp.getInt(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_RIGHT_MARGIN,
+                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_RIGHT_MARGIN
+            ).toString()
+        )
+    }
     var textSize by remember {
         mutableStateOf(
             sp.getInt(
                 HchatExtraSettings.KEY_MESSAGE_DETAILS_TEXT_SIZE,
                 HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TEXT_SIZE
             ).toString()
+        )
+    }
+    var clickShow by remember {
+        mutableStateOf(
+            sp.getBoolean(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_CLICK_SHOW,
+                HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_CLICK_SHOW
+            )
         )
     }
     var formatContent by remember {
@@ -9437,17 +9514,18 @@ internal fun MessageDetailsConfigPage(
 
     fun resetValues() {
         enabled = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS
-        marginLeft = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL.toString()
-        marginTop = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL.toString()
-        marginRight = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL.toString()
-        marginBottom = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL.toString()
         lightBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_BG
         lightText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_TEXT
         darkBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_BG
         darkText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_TEXT
         format = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_FORMAT
         timeFormat = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TIME_FORMAT
+        position = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_POSITION
+        avatarGap = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_AVATAR_GAP.toString()
+        leftMargin = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LEFT_MARGIN.toString()
+        rightMargin = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_RIGHT_MARGIN.toString()
         textSize = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TEXT_SIZE.toString()
+        clickShow = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_CLICK_SHOW
         formatContent = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_FORMAT_CONTENT
     }
 
@@ -9456,60 +9534,45 @@ internal fun MessageDetailsConfigPage(
         val savedLightText = cleanMessageDetailsColor(lightText, HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_TEXT)
         val savedDarkBg = cleanMessageDetailsColor(darkBg, HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_BG)
         val savedDarkText = cleanMessageDetailsColor(darkText, HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_TEXT)
+        val savedPosition = position.takeIf { it in messageDetailsPositionValues() }
+            ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_POSITION
+        val savedAvatarGap = (avatarGap.toIntOrNull() ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_AVATAR_GAP)
+            .coerceIn(0, 64)
         sp.edit()
             .putBoolean(HchatExtraSettings.KEY_MESSAGE_DETAILS, enabled)
-            .putInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_LEFT,
-                marginLeft.toIntOrNull()?.coerceIn(
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MIN,
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MAX
-                ) ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL
-            )
-            .putInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_TOP,
-                marginTop.toIntOrNull()?.coerceIn(
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MIN,
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MAX
-                ) ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL
-            )
-            .putInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_RIGHT,
-                marginRight.toIntOrNull()?.coerceIn(
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MIN,
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MAX
-                ) ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_HORIZONTAL
-            )
-            .putInt(
-                HchatExtraSettings.KEY_MESSAGE_DETAILS_MARGIN_BOTTOM,
-                marginBottom.toIntOrNull()?.coerceIn(
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MIN,
-                    HchatExtraSettings.MESSAGE_DETAILS_MARGIN_MAX
-                ) ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_MARGIN_VERTICAL
-            )
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_LIGHT_BG, savedLightBg)
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_LIGHT_TEXT, savedLightText)
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_DARK_BG, savedDarkBg)
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_DARK_TEXT, savedDarkText)
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_FORMAT, format.ifBlank { HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_FORMAT })
             .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_TIME_FORMAT, timeFormat.ifBlank { HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TIME_FORMAT })
+            .putString(HchatExtraSettings.KEY_MESSAGE_DETAILS_POSITION, savedPosition)
+            .putInt(HchatExtraSettings.KEY_MESSAGE_DETAILS_AVATAR_GAP, savedAvatarGap)
+            .putInt(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_LEFT_MARGIN,
+                leftMargin.toIntOrNull() ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LEFT_MARGIN
+            )
+            .putInt(
+                HchatExtraSettings.KEY_MESSAGE_DETAILS_RIGHT_MARGIN,
+                rightMargin.toIntOrNull() ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_RIGHT_MARGIN
+            )
             .putInt(
                 HchatExtraSettings.KEY_MESSAGE_DETAILS_TEXT_SIZE,
-                (textSize.toIntOrNull() ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TEXT_SIZE)
-                    .coerceIn(
-                        HchatExtraSettings.MESSAGE_DETAILS_TEXT_SIZE_MIN,
-                        HchatExtraSettings.MESSAGE_DETAILS_TEXT_SIZE_MAX
-                    )
+                textSize.toIntOrNull() ?: HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_TEXT_SIZE
             )
+            .putBoolean(HchatExtraSettings.KEY_MESSAGE_DETAILS_CLICK_SHOW, clickShow)
             .putBoolean(HchatExtraSettings.KEY_MESSAGE_DETAILS_FORMAT_CONTENT, formatContent)
             .apply()
         lightBg = savedLightBg
         lightText = savedLightText
         darkBg = savedDarkBg
         darkText = savedDarkText
+        position = savedPosition
+        avatarGap = savedAvatarGap.toString()
         Toast.makeText(context, "设置已保存", Toast.LENGTH_SHORT).show()
     }
 
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("基础设置", "颜色", "文本", "布局")
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
         title = "消息显示时间",
@@ -9524,122 +9587,127 @@ internal fun MessageDetailsConfigPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "基础") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "消息显示时间",
-                        summary = "固定贴在头像上方，按收发方向对齐显示",
-                        onCheckedChange = { enabled = it }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = formatContent,
-                        title = "内容格式化",
-                        summary = "打开详情时格式化 XML 内容",
-                        onCheckedChange = { formatContent = it }
-                    )
+            if (tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = enabled,
+                            title = "消息显示时间",
+                            summary = "开启后按所选位置显示自定义消息时间",
+                            onCheckedChange = { enabled = it }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = clickShow,
+                            title = "点击显详情",
+                            summary = "点击详情文字后打开消息内容详情",
+                            onCheckedChange = { clickShow = it }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = formatContent,
+                            title = "内容格式化",
+                            summary = "打开详情时格式化 XML 内容",
+                            onCheckedChange = { formatContent = it }
+                        )
+                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "颜色") }
-            item {
-                SettingsCard {
-                    ColorPickerRow(
-                        "浅色背景",
-                        "浅色模式消息时间背景",
-                        lightBg,
-                        allowGradient = false,
-                        onReset = { lightBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_BG }
-                    ) { lightBg = it.take(9) }
-                    InsetDivider()
-                    ColorPickerRow(
-                        "浅色文字",
-                        "浅色模式消息时间文字",
-                        lightText,
-                        allowGradient = false,
-                        onReset = { lightText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_TEXT }
-                    ) { lightText = it.take(9) }
-                    InsetDivider()
-                    ColorPickerRow(
-                        "深色背景",
-                        "深色模式消息时间背景",
-                        darkBg,
-                        allowGradient = false,
-                        onReset = { darkBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_BG }
-                    ) { darkBg = it.take(9) }
-                    InsetDivider()
-                    ColorPickerRow(
-                        "深色文字",
-                        "深色模式消息时间文字",
-                        darkText,
-                        allowGradient = false,
-                        onReset = { darkText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_TEXT }
-                    ) { darkText = it.take(9) }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "操作") }
+                item {
+                    SettingsCard {
+                        ActionRow("恢复默认", "重置本页全部消息显示时间设置") {
+                            resetValues()
+                            Toast.makeText(context, "已恢复默认，保存后生效", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "文本") }
-            item {
-                SettingsCard {
-                    VariableInputRow(
-                        title = "文本格式",
-                        summary = "显示在消息旁的内容模板",
-                        value = format,
-                        variables = messageDetailsVariables(),
-                        onValueChange = { format = it }
-                    )
-                    InsetDivider()
-                    PopupChoiceRow(
-                        title = "时间显示",
-                        summary = messageDetailsTimeFormatChoices(timeFormat).first { it.value == timeFormat }.label,
-                        options = messageDetailsTimeFormatChoices(timeFormat),
-                        currentValue = timeFormat,
-                        onValueChanged = { timeFormat = it }
-                    )
-                    InsetDivider()
-                    InputRow("自定义时间格式", "yyyy 年、MM 月、dd 日；例如 yyyy-MM-dd HH:mm:ss", timeFormat, onValueChange = { timeFormat = it })
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
+                        ColorPickerRow(
+                            "浅色背景",
+                            "浅色模式消息时间背景",
+                            lightBg,
+                            allowGradient = false,
+                            onReset = { lightBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_BG }
+                        ) { lightBg = it.take(9) }
+                        InsetDivider()
+                        ColorPickerRow(
+                            "浅色文字",
+                            "浅色模式消息时间文字",
+                            lightText,
+                            allowGradient = false,
+                            onReset = { lightText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_LIGHT_TEXT }
+                        ) { lightText = it.take(9) }
+                        InsetDivider()
+                        ColorPickerRow(
+                            "深色背景",
+                            "深色模式消息时间背景",
+                            darkBg,
+                            allowGradient = false,
+                            onReset = { darkBg = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_BG }
+                        ) { darkBg = it.take(9) }
+                        InsetDivider()
+                        ColorPickerRow(
+                            "深色文字",
+                            "深色模式消息时间文字",
+                            darkText,
+                            allowGradient = false,
+                            onReset = { darkText = HchatExtraSettings.DEFAULT_MESSAGE_DETAILS_DARK_TEXT }
+                        ) { darkText = it.take(9) }
+                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "布局") }
-            item {
-                SettingsCard {
-                    NumberInputRow("字体大小", "单位 sp，范围 8–16", textSize, onValueChange = { textSize = it })
-                    InsetDivider()
-                    NumberInputRow(
-                        "左间距", "范围 -6–12dp，负数向左偏移", marginLeft,
-                        onValueChange = { marginLeft = it }, allowNegative = true
-                    )
-                    InsetDivider()
-                    NumberInputRow(
-                        "上间距", "范围 -6–12dp，负数向上偏移", marginTop,
-                        onValueChange = { marginTop = it }, allowNegative = true
-                    )
-                    InsetDivider()
-                    NumberInputRow(
-                        "右间距", "范围 -6–12dp，负数向右偏移", marginRight,
-                        onValueChange = { marginRight = it }, allowNegative = true
-                    )
-                    InsetDivider()
-                    NumberInputRow(
-                        "下间距", "与头像之间的间距，范围 -6–12dp", marginBottom,
-                        onValueChange = { marginBottom = it }, allowNegative = true
-                    )
+            } else if (tabs.selectedIndex == 2) {
+                item {
+                    SettingsCard {
+                        VariableInputRow(
+                            title = "文本格式",
+                            summary = "显示在消息旁的内容模板",
+                            value = format,
+                            variables = messageDetailsVariables(),
+                            onValueChange = { format = it }
+                        )
+                        InsetDivider()
+                        PopupChoiceRow(
+                            title = "时间显示",
+                            summary = messageDetailsTimeFormatChoices(timeFormat).first { it.value == timeFormat }.label,
+                            options = messageDetailsTimeFormatChoices(timeFormat),
+                            currentValue = timeFormat,
+                            onValueChanged = { timeFormat = it }
+                        )
+                        InsetDivider()
+                        InputRow("自定义时间格式", "yyyy 年、MM 月、dd 日；例如 yyyy-MM-dd HH:mm:ss", timeFormat, onValueChange = { timeFormat = it })
+                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "操作") }
-            item {
-                SettingsCard {
-                    ActionRow("恢复默认", "重置本页全部消息显示时间设置") {
-                        resetValues()
-                        Toast.makeText(context, "已恢复默认，保存后生效", Toast.LENGTH_SHORT).show()
+            } else {
+                item {
+                    SettingsCard {
+                        PopupChoiceRow(
+                            title = "显示位置",
+                            summary = messageDetailsPositionLabel(position),
+                            options = messageDetailsPositionChoices(),
+                            currentValue = position,
+                            onValueChanged = { position = it }
+                        )
+                        InsetDivider()
+                        if (position == HchatExtraSettings.POSITION_MESSAGE_BOTTOM) {
+                            NumberInputRow("左边距", "单位 dp，对方消息使用", leftMargin, onValueChange = { leftMargin = it })
+                            InsetDivider()
+                            NumberInputRow("右边距", "单位 dp，自己消息使用", rightMargin, onValueChange = { rightMargin = it })
+                            InsetDivider()
+                        } else {
+                            NumberInputRow("与头像间距", "单位 dp，可设置 0-64", avatarGap, onValueChange = { avatarGap = it })
+                            InsetDivider()
+                        }
+                        NumberInputRow("字体大小", "单位 sp", textSize, onValueChange = { textSize = it })
                     }
                 }
             }
@@ -9661,6 +9729,24 @@ internal fun messageDetailsTimeFormatChoices(current: String): List<PopupChoice<
     )
     return if (choices.any { it.value == current }) choices
     else choices + PopupChoice(label = "自定义 · "+ current.ifBlank { "默认时分秒" }, value = current)
+}
+
+internal fun messageDetailsPositionValues(): Set<String> = setOf(
+    HchatExtraSettings.POSITION_MESSAGE_BOTTOM,
+    HchatExtraSettings.POSITION_AVATAR_ABOVE,
+    HchatExtraSettings.POSITION_AVATAR_BELOW
+)
+
+internal fun messageDetailsPositionChoices(): List<PopupChoice<String>> = listOf(
+    PopupChoice(label = "消息下方", value = HchatExtraSettings.POSITION_MESSAGE_BOTTOM),
+    PopupChoice(label = "头像上方", value = HchatExtraSettings.POSITION_AVATAR_ABOVE),
+    PopupChoice(label = "头像下方", value = HchatExtraSettings.POSITION_AVATAR_BELOW)
+)
+
+internal fun messageDetailsPositionLabel(value: String): String = when (value) {
+    HchatExtraSettings.POSITION_AVATAR_ABOVE -> "头像上方"
+    HchatExtraSettings.POSITION_AVATAR_BELOW -> "头像下方"
+    else -> "消息下方"
 }
 
 internal fun messageDetailsVariables(): List<TemplateVariable> {
@@ -9906,9 +9992,39 @@ internal data class FloatingShortcutEditorRequest(
     val draft: FloatingShortcutItem
 )
 
-internal enum class FloatingShortcutRoute {
-    MAIN,
-    APPEARANCE
+private data class FloatingShortcutAppearance(
+    val bubbleSize: Int = FloatingShortcutSettings.DEFAULT_BUBBLE_SIZE,
+    val bubbleColor: String = FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR,
+    val actionSize: Int = FloatingShortcutSettings.DEFAULT_ACTION_SIZE,
+    val actionColor: String = FloatingShortcutSettings.DEFAULT_ACTION_COLOR,
+    val labelTextSize: Int = FloatingShortcutSettings.DEFAULT_LABEL_TEXT_SIZE,
+    val labelColor: String = FloatingShortcutSettings.DEFAULT_LABEL_COLOR
+) {
+    constructor(sp: SharedPreferences) : this(
+        bubbleSize = sp.getInt(FloatingShortcutSettings.KEY_BUBBLE_SIZE, FloatingShortcutSettings.DEFAULT_BUBBLE_SIZE)
+            .coerceIn(FloatingShortcutSettings.MIN_BUTTON_SIZE, FloatingShortcutSettings.MAX_BUTTON_SIZE),
+        bubbleColor = sp.getString(FloatingShortcutSettings.KEY_BUBBLE_COLOR, FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR)
+            ?: FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR,
+        actionSize = sp.getInt(FloatingShortcutSettings.KEY_ACTION_SIZE, FloatingShortcutSettings.DEFAULT_ACTION_SIZE)
+            .coerceIn(FloatingShortcutSettings.MIN_BUTTON_SIZE, FloatingShortcutSettings.MAX_BUTTON_SIZE),
+        actionColor = sp.getString(FloatingShortcutSettings.KEY_ACTION_COLOR, FloatingShortcutSettings.DEFAULT_ACTION_COLOR)
+            ?: FloatingShortcutSettings.DEFAULT_ACTION_COLOR,
+        labelTextSize = sp.getInt(FloatingShortcutSettings.KEY_LABEL_TEXT_SIZE, FloatingShortcutSettings.DEFAULT_LABEL_TEXT_SIZE)
+            .coerceIn(FloatingShortcutSettings.MIN_LABEL_TEXT_SIZE, FloatingShortcutSettings.MAX_LABEL_TEXT_SIZE),
+        labelColor = sp.getString(FloatingShortcutSettings.KEY_LABEL_COLOR, FloatingShortcutSettings.DEFAULT_LABEL_COLOR)
+            ?: FloatingShortcutSettings.DEFAULT_LABEL_COLOR
+    )
+
+    fun save(sp: SharedPreferences) {
+        sp.edit()
+            .putInt(FloatingShortcutSettings.KEY_BUBBLE_SIZE, bubbleSize)
+            .putString(FloatingShortcutSettings.KEY_BUBBLE_COLOR, bubbleColor.trim())
+            .putInt(FloatingShortcutSettings.KEY_ACTION_SIZE, actionSize)
+            .putString(FloatingShortcutSettings.KEY_ACTION_COLOR, actionColor.trim())
+            .putInt(FloatingShortcutSettings.KEY_LABEL_TEXT_SIZE, labelTextSize)
+            .putString(FloatingShortcutSettings.KEY_LABEL_COLOR, labelColor.trim())
+            .apply()
+    }
 }
 
 @Composable
@@ -9949,9 +10065,16 @@ internal fun FloatingShortcutMiuixPage(
     }
     var shortcuts by remember { mutableStateOf(FloatingShortcutSettings.loadItems(context)) }
     var editor by remember { mutableStateOf<FloatingShortcutEditorRequest?>(null) }
-    var route by remember { mutableStateOf(FloatingShortcutRoute.MAIN) }
-    val listState = rememberLazyListState()
+    val initialAppearance = remember(sp) { FloatingShortcutAppearance(sp) }
+    var appearance by remember(sp) { mutableStateOf(initialAppearance) }
+    val tabs = rememberSettingsTabs("显示设置", "按钮外观", "快捷项")
     val scrollBehavior = MiuixScrollBehavior()
+
+    DisposableEffect(sp) {
+        onDispose {
+            if (appearance != initialAppearance) appearance.save(sp)
+        }
+    }
 
     fun saveShortcuts(value: List<FloatingShortcutItem>) {
         shortcuts = value
@@ -9985,28 +10108,22 @@ internal fun FloatingShortcutMiuixPage(
         editor = null
     }
 
-    SettingsRouteTransition(
-        targetState = route,
-        label = "FloatingShortcutRoute",
-        depthOf = { if (it == FloatingShortcutRoute.MAIN) 0 else 1 }
-    ) { currentRoute ->
-        when (currentRoute) {
-            FloatingShortcutRoute.MAIN -> PageScaffold(
+    PageScaffold(
         title = provider.title(),
         largeTitle = provider.title(),
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "悬浮入口") }
-            item {
+            if (!enabled || tabs.selectedIndex == 0) item {
                 SettingsCard {
                     SwitchRow(
                         checked = enabled,
@@ -10019,7 +10136,7 @@ internal fun FloatingShortcutMiuixPage(
                     )
                 }
             }
-            if (enabled) {
+            if (enabled && tabs.selectedIndex == 0) {
                 item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "显示方式") }
                 item {
                     SettingsCard {
@@ -10080,15 +10197,11 @@ internal fun FloatingShortcutMiuixPage(
                                 sp.edit().putString(FloatingShortcutSettings.KEY_EXPAND_DIRECTION, it).apply()
                             }
                         )
-                        InsetDivider()
-                        ActionRow(
-                            title = "按钮外观",
-                            summary = "设置按钮渐变、大小和菜单名称样式",
-                            onClick = { route = FloatingShortcutRoute.APPEARANCE }
-                        )
                     }
                 }
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "主按钮图标") }
+            }
+            if (enabled && tabs.selectedIndex == 1) {
+                item { SmallTitle(text = "主按钮图标") }
                 item {
                     SettingsCard {
                         FloatingShortcutIconActionRow(
@@ -10136,7 +10249,63 @@ internal fun FloatingShortcutMiuixPage(
                         )
                     }
                 }
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "快捷项") }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "主按钮") }
+                item {
+                    SettingsCard {
+                        FloatingShortcutSizeSlider("主按钮大小", appearance.bubbleSize) {
+                            appearance = appearance.copy(bubbleSize = it)
+                        }
+                        InsetDivider()
+                        ColorPickerRow(
+                            title = "主按钮颜色",
+                            summary = "圆形背景色",
+                            value = appearance.bubbleColor,
+                            onReset = { appearance = appearance.copy(bubbleColor = FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR) }
+                        ) { appearance = appearance.copy(bubbleColor = it.take(19)) }
+                    }
+                }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "副按钮") }
+                item {
+                    SettingsCard {
+                        FloatingShortcutSizeSlider("副按钮大小", appearance.actionSize) {
+                            appearance = appearance.copy(actionSize = it)
+                        }
+                        InsetDivider()
+                        ColorPickerRow(
+                            title = "副按钮颜色",
+                            summary = "留空时跟随深浅色模式",
+                            value = appearance.actionColor,
+                            onReset = { appearance = appearance.copy(actionColor = FloatingShortcutSettings.DEFAULT_ACTION_COLOR) }
+                        ) { appearance = appearance.copy(actionColor = it.take(19)) }
+                    }
+                }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "菜单名称") }
+                item {
+                    SettingsCard {
+                        FloatingShortcutTextSizeSlider("菜单名称大小", appearance.labelTextSize) {
+                            appearance = appearance.copy(labelTextSize = it)
+                        }
+                        InsetDivider()
+                        ColorPickerRow(
+                            title = "菜单名称颜色",
+                            summary = "留空时跟随深浅色模式",
+                            value = appearance.labelColor,
+                            onReset = { appearance = appearance.copy(labelColor = FloatingShortcutSettings.DEFAULT_LABEL_COLOR) }
+                        ) { appearance = appearance.copy(labelColor = it.take(19)) }
+                    }
+                }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "重置") }
+                item {
+                    SettingsCard {
+                        ActionRow(
+                            title = "恢复默认外观",
+                            summary = "恢复按钮和菜单名称的默认外观",
+                            onClick = { appearance = FloatingShortcutAppearance() }
+                        )
+                    }
+                }
+            }
+            if (enabled && tabs.selectedIndex == 2) {
                 item {
                     SettingsCard {
                         if (shortcuts.isEmpty()) {
@@ -10202,12 +10371,6 @@ internal fun FloatingShortcutMiuixPage(
                     }
                 }
             }
-        }
-    }
-            FloatingShortcutRoute.APPEARANCE -> FloatingShortcutAppearanceMiuixPage(
-                context = context,
-                onBack = { route = FloatingShortcutRoute.MAIN }
-            )
         }
     }
 
@@ -10340,169 +10503,6 @@ internal fun FloatingShortcutMiuixPage(
                 }
             }
         )
-    }
-}
-
-@Composable
-internal fun FloatingShortcutAppearanceMiuixPage(
-    context: Context,
-    onBack: () -> Unit
-) {
-    val sp = remember { HchatStorage.preferences(context, FloatingShortcutSettings.PREFS_NAME) }
-    var bubbleSize by remember {
-        mutableStateOf(
-            sp.getInt(
-                FloatingShortcutSettings.KEY_BUBBLE_SIZE,
-                FloatingShortcutSettings.DEFAULT_BUBBLE_SIZE
-            ).coerceIn(FloatingShortcutSettings.MIN_BUTTON_SIZE, FloatingShortcutSettings.MAX_BUTTON_SIZE)
-        )
-    }
-    var bubbleColor by remember {
-        mutableStateOf(
-            sp.getString(
-                FloatingShortcutSettings.KEY_BUBBLE_COLOR,
-                FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR
-            ) ?: FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR
-        )
-    }
-    var actionSize by remember {
-        mutableStateOf(
-            sp.getInt(
-                FloatingShortcutSettings.KEY_ACTION_SIZE,
-                FloatingShortcutSettings.DEFAULT_ACTION_SIZE
-            ).coerceIn(FloatingShortcutSettings.MIN_BUTTON_SIZE, FloatingShortcutSettings.MAX_BUTTON_SIZE)
-        )
-    }
-    var actionColor by remember {
-        mutableStateOf(
-            sp.getString(
-                FloatingShortcutSettings.KEY_ACTION_COLOR,
-                FloatingShortcutSettings.DEFAULT_ACTION_COLOR
-            ) ?: FloatingShortcutSettings.DEFAULT_ACTION_COLOR
-        )
-    }
-    var labelTextSize by remember {
-        mutableStateOf(
-            sp.getInt(
-                FloatingShortcutSettings.KEY_LABEL_TEXT_SIZE,
-                FloatingShortcutSettings.DEFAULT_LABEL_TEXT_SIZE
-            ).coerceIn(
-                FloatingShortcutSettings.MIN_LABEL_TEXT_SIZE,
-                FloatingShortcutSettings.MAX_LABEL_TEXT_SIZE
-            )
-        )
-    }
-    var labelColor by remember {
-        mutableStateOf(
-            sp.getString(
-                FloatingShortcutSettings.KEY_LABEL_COLOR,
-                FloatingShortcutSettings.DEFAULT_LABEL_COLOR
-            ) ?: FloatingShortcutSettings.DEFAULT_LABEL_COLOR
-        )
-    }
-    val currentBubbleSize by rememberUpdatedState(bubbleSize)
-    val currentBubbleColor by rememberUpdatedState(bubbleColor)
-    val currentActionSize by rememberUpdatedState(actionSize)
-    val currentActionColor by rememberUpdatedState(actionColor)
-    val currentLabelTextSize by rememberUpdatedState(labelTextSize)
-    val currentLabelColor by rememberUpdatedState(labelColor)
-    val listState = rememberLazyListState()
-    val scrollBehavior = MiuixScrollBehavior()
-
-    fun persistAppearance() {
-        sp.edit()
-            .putInt(FloatingShortcutSettings.KEY_BUBBLE_SIZE, currentBubbleSize)
-            .putString(FloatingShortcutSettings.KEY_BUBBLE_COLOR, currentBubbleColor.trim())
-            .putInt(FloatingShortcutSettings.KEY_ACTION_SIZE, currentActionSize)
-            .putString(FloatingShortcutSettings.KEY_ACTION_COLOR, currentActionColor.trim())
-            .putInt(FloatingShortcutSettings.KEY_LABEL_TEXT_SIZE, currentLabelTextSize)
-            .putString(FloatingShortcutSettings.KEY_LABEL_COLOR, currentLabelColor.trim())
-            .apply()
-    }
-
-    DisposableEffect(sp) {
-        onDispose(::persistAppearance)
-    }
-
-    PageScaffold(
-        title = "按钮外观",
-        largeTitle = "按钮外观",
-        scrollBehavior = scrollBehavior,
-        bottomBar = {
-            BottomActionBar(
-                primaryText = "返回",
-                onPrimaryClick = {
-                    persistAppearance()
-                    onBack()
-                }
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding() + 8.dp,
-                bottom = padding.calculateBottomPadding() + 84.dp
-            )
-        ) {
-            item { SmallTitle(text = "主按钮") }
-            item {
-                SettingsCard {
-                    FloatingShortcutSizeSlider("主按钮大小", bubbleSize) { bubbleSize = it }
-                    InsetDivider()
-                    ColorPickerRow(
-                        title = "主按钮颜色",
-                        summary = "圆形背景色",
-                        value = bubbleColor,
-                        onReset = { bubbleColor = FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR }
-                    ) { bubbleColor = it.take(19) }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "副按钮") }
-            item {
-                SettingsCard {
-                    FloatingShortcutSizeSlider("副按钮大小", actionSize) { actionSize = it }
-                    InsetDivider()
-                    ColorPickerRow(
-                        title = "副按钮颜色",
-                        summary = "留空时跟随深浅色模式",
-                        value = actionColor,
-                        onReset = { actionColor = FloatingShortcutSettings.DEFAULT_ACTION_COLOR }
-                    ) { actionColor = it.take(19) }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "菜单名称") }
-            item {
-                SettingsCard {
-                    FloatingShortcutTextSizeSlider("菜单名称大小", labelTextSize) { labelTextSize = it }
-                    InsetDivider()
-                    ColorPickerRow(
-                        title = "菜单名称颜色",
-                        summary = "留空时跟随深浅色模式",
-                        value = labelColor,
-                        onReset = { labelColor = FloatingShortcutSettings.DEFAULT_LABEL_COLOR }
-                    ) { labelColor = it.take(19) }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "重置") }
-            item {
-                SettingsCard {
-                    ActionRow(
-                        title = "恢复默认外观",
-                        summary = "恢复按钮和菜单名称的默认外观",
-                        onClick = {
-                            bubbleSize = FloatingShortcutSettings.DEFAULT_BUBBLE_SIZE
-                            bubbleColor = FloatingShortcutSettings.DEFAULT_BUBBLE_COLOR
-                            actionSize = FloatingShortcutSettings.DEFAULT_ACTION_SIZE
-                            actionColor = FloatingShortcutSettings.DEFAULT_ACTION_COLOR
-                            labelTextSize = FloatingShortcutSettings.DEFAULT_LABEL_TEXT_SIZE
-                            labelColor = FloatingShortcutSettings.DEFAULT_LABEL_COLOR
-                        }
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -10799,7 +10799,7 @@ internal fun WeChatKeepAliveMiuixPage(
     var rootAppOps by remember { mutableStateOf(sp.getBoolean(WeChatKeepAliveSettings.KEY_ROOT_APP_OPS, WeChatKeepAliveSettings.DEFAULT_ROOT_APP_OPS)) }
     var networkHeartbeat by remember { mutableStateOf(sp.getBoolean(WeChatKeepAliveSettings.KEY_NETWORK_HEARTBEAT, WeChatKeepAliveSettings.DEFAULT_NETWORK_HEARTBEAT)) }
     var ignoringBattery by remember { mutableStateOf(WeChatKeepAliveRuntime.isIgnoringBatteryOptimizations(context)) }
-    val listState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("保活设置", "系统限制")
     val scrollBehavior = MiuixScrollBehavior()
 
     fun saveBoolean(key: String, value: Boolean) {
@@ -10821,109 +10821,110 @@ internal fun WeChatKeepAliveMiuixPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "强保活") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "启用微信强保活",
-                        summary = "开启后尝试保持微信息屏运行",
-                        onCheckedChange = {
-                            enabled = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_ENABLE, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = foregroundService,
-                        title = "前台服务保活",
-                        summary = "通过常驻通知提高后台存活率",
-                        onCheckedChange = {
-                            foregroundService = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_FOREGROUND_SERVICE, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = wakeLock,
-                        title = "WakeLock 保活",
-                        summary = "息屏后保持 CPU 运行，耗电会增加",
-                        onCheckedChange = {
-                            wakeLock = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_WAKE_LOCK, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = rootWhitelist,
-                        title = "Root Doze 白名单",
-                        summary = "有 Root 时执行 deviceidle 白名单命令",
-                        onCheckedChange = {
-                            rootWhitelist = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_ROOT_DOZE_WHITELIST, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = rootAppOps,
-                        title = "Root 后台限制放行",
-                        summary = "有 Root 时放行微信后台运行相关 AppOps",
-                        onCheckedChange = {
-                            rootAppOps = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_ROOT_APP_OPS, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = watchdog,
-                        title = "看门狗拉起微信",
-                        summary = "前台服务存活时定期尝试拉起微信",
-                        onCheckedChange = {
-                            watchdog = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_WATCHDOG, it)
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = networkHeartbeat,
-                        title = "网络心跳保活",
-                        summary = "定时发起轻量网络请求保持链路活跃",
-                        onCheckedChange = {
-                            networkHeartbeat = it
-                            saveBoolean(WeChatKeepAliveSettings.KEY_NETWORK_HEARTBEAT, it)
-                        }
-                    )
+            if (tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = enabled,
+                            title = "启用微信强保活",
+                            summary = "开启后尝试保持微信息屏运行",
+                            onCheckedChange = {
+                                enabled = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_ENABLE, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = foregroundService,
+                            title = "前台服务保活",
+                            summary = "通过常驻通知提高后台存活率",
+                            onCheckedChange = {
+                                foregroundService = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_FOREGROUND_SERVICE, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = wakeLock,
+                            title = "WakeLock 保活",
+                            summary = "息屏后保持 CPU 运行，耗电会增加",
+                            onCheckedChange = {
+                                wakeLock = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_WAKE_LOCK, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = rootWhitelist,
+                            title = "Root Doze 白名单",
+                            summary = "有 Root 时执行 deviceidle 白名单命令",
+                            onCheckedChange = {
+                                rootWhitelist = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_ROOT_DOZE_WHITELIST, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = rootAppOps,
+                            title = "Root 后台限制放行",
+                            summary = "有 Root 时放行微信后台运行相关 AppOps",
+                            onCheckedChange = {
+                                rootAppOps = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_ROOT_APP_OPS, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = watchdog,
+                            title = "看门狗拉起微信",
+                            summary = "前台服务存活时定期尝试拉起微信",
+                            onCheckedChange = {
+                                watchdog = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_WATCHDOG, it)
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = networkHeartbeat,
+                            title = "网络心跳保活",
+                            summary = "定时发起轻量网络请求保持链路活跃",
+                            onCheckedChange = {
+                                networkHeartbeat = it
+                                saveBoolean(WeChatKeepAliveSettings.KEY_NETWORK_HEARTBEAT, it)
+                            }
+                        )
+                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "系统限制") }
-            item {
-                SettingsCard {
-                    InfoRow(
-                        "电池优化白名单",
-                        if (ignoringBattery) "微信已在白名单" else "微信可能仍受系统省电影响"
-                    )
-                    InsetDivider()
-                    ActionRow("打开电池优化设置", "建议把微信设置为不限制") {
-                        openBatterySettings()
-                    }
-                    InsetDivider()
-                    ActionRow("刷新状态", if (ignoringBattery) "当前已忽略优化" else "当前未忽略优化") {
-                        ignoringBattery = WeChatKeepAliveRuntime.isIgnoringBatteryOptimizations(context)
-                        Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
-                    }
-                    InsetDivider()
-                    ActionRow("立即应用保活", "重新启动服务并应用 WakeLock / Root 白名单") {
-                        WeChatKeepAliveRuntime.apply(context)
-                        ignoringBattery = WeChatKeepAliveRuntime.isIgnoringBatteryOptimizations(context)
-                        Toast.makeText(context, "已应用", Toast.LENGTH_SHORT).show()
+            } else {
+                item {
+                    SettingsCard {
+                        InfoRow(
+                            "电池优化白名单",
+                            if (ignoringBattery) "微信已在白名单" else "微信可能仍受系统省电影响"
+                        )
+                        InsetDivider()
+                        ActionRow("打开电池优化设置", "建议把微信设置为不限制") {
+                            openBatterySettings()
+                        }
+                        InsetDivider()
+                        ActionRow("刷新状态", if (ignoringBattery) "当前已忽略优化" else "当前未忽略优化") {
+                            ignoringBattery = WeChatKeepAliveRuntime.isIgnoringBatteryOptimizations(context)
+                            Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
+                        }
+                        InsetDivider()
+                        ActionRow("立即应用保活", "重新启动服务并应用 WakeLock / Root 白名单") {
+                            WeChatKeepAliveRuntime.apply(context)
+                            ignoringBattery = WeChatKeepAliveRuntime.isIgnoringBatteryOptimizations(context)
+                            Toast.makeText(context, "已应用", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
@@ -10944,10 +10945,7 @@ internal fun CustomNotificationMiuixPage(
     var defaultPrivateRule by remember { mutableStateOf(settings.defaultPrivateRule()) }
     var defaultGroupRule by remember { mutableStateOf(settings.defaultGroupRule()) }
     var defaultOfficialRule by remember { mutableStateOf(settings.defaultOfficialRule()) }
-    val ruleListState = rememberLazyListState()
-    var ruleQuery by remember { mutableStateOf("") }
-    val ruleEditorListState = rememberLazyListState()
-    val defaultEditorListState = rememberLazyListState()
+    val ruleFilters = remember { ConversationRuleFilters(includeOfficial = true) }
 
     fun saveRules(next: List<CustomNotificationRule>) {
         val clean = next.distinctBy { it.talker }
@@ -10999,7 +10997,6 @@ internal fun CustomNotificationMiuixPage(
                 CustomNotificationRuleEditorPage(
                     context = context,
                     initialRule = rule,
-                    listState = defaultEditorListState,
                     isDefault = true,
                     onBack = { route = CustomNotificationRoute.Main },
                     onSave = { saved ->
@@ -11007,17 +11004,13 @@ internal fun CustomNotificationMiuixPage(
                         Toast.makeText(context, "默认规则已保存", Toast.LENGTH_SHORT).show()
                         route = CustomNotificationRoute.Main
                     },
-                    onDelete = {},
-                    onPickOnlyMembers = {},
-                    onPickBlockMembers = {}
+                    onDelete = {}
                 )
             }
             CustomNotificationRoute.RuleList -> CustomNotificationRuleListPage(
                 context = context,
                 rules = rules,
-                query = ruleQuery,
-                onQueryChange = { ruleQuery = it },
-                listState = ruleListState,
+                filters = ruleFilters,
                 onBack = { route = CustomNotificationRoute.Main },
                 onSaveRules = ::saveRules,
                 onEditRule = { route = CustomNotificationRoute.RuleEditor(it) },
@@ -11062,7 +11055,6 @@ internal fun CustomNotificationMiuixPage(
                     CustomNotificationRuleEditorPage(
                         context = context,
                         initialRule = rule,
-                        listState = ruleEditorListState,
                         onBack = { route = CustomNotificationRoute.RuleList },
                         onSave = { saved ->
                             saveRules(rules.map { if (it.talker == saved.talker) saved else it })
@@ -11074,25 +11066,9 @@ internal fun CustomNotificationMiuixPage(
                             Toast.makeText(context, "规则已删除", Toast.LENGTH_SHORT).show()
                             route = CustomNotificationRoute.RuleList
                         },
-                        onPickOnlyMembers = { value ->
-                            route = CustomNotificationRoute.GroupMemberPicker(
-                                talker = rule.talker,
-                                request = GroupMemberPickerRequest(
-                                    title = "仅显示成员通知",
-                                    existingValue = memberRulesToGroupEntries(rule.talker, value),
-                                    onValue = {}
-                                )
-                            )
-                        },
-                        onPickBlockMembers = { value ->
-                            route = CustomNotificationRoute.GroupMemberPicker(
-                                talker = rule.talker,
-                                request = GroupMemberPickerRequest(
-                                    title = "屏蔽成员通知",
-                                    existingValue = memberRulesToGroupEntries(rule.talker, value),
-                                    onValue = {}
-                                )
-                            )
+                        onSaveMembers = { updated ->
+                            saveRules(rules.map { if (it.talker == updated.talker) updated else it })
+                            Toast.makeText(context, "成员规则已保存", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -11134,26 +11110,6 @@ internal fun CustomNotificationMiuixPage(
                     }
                 }
             )
-            is CustomNotificationRoute.GroupMemberPicker -> GroupMemberPickerPage(
-                context = context,
-                request = currentRoute.request,
-                onBack = { route = CustomNotificationRoute.RuleEditor(currentRoute.talker) },
-                onConfirm = { entries ->
-                    val talker = currentRoute.talker
-                    val memberValue = groupEntriesToMemberRules(talker, entries)
-                    val title = currentRoute.request.title
-                    rules.firstOrNull { it.talker == talker }?.let { old ->
-                        val nextRule = if (title.contains("屏蔽")) {
-                            old.copy(blockMembers = memberValue)
-                        } else {
-                            old.copy(onlyMembers = memberValue)
-                        }
-                        saveRules(rules.map { if (it.talker == talker) nextRule else it })
-                        Toast.makeText(context, "成员规则已保存", Toast.LENGTH_SHORT).show()
-                    }
-                    route = CustomNotificationRoute.RuleEditor(talker)
-                }
-            )
         }
     }
 }
@@ -11171,13 +11127,13 @@ internal fun AutoReplyMiuixPage(
     var editingRuleId by remember { mutableStateOf<String?>(null) }
     var editingRuleDraft by remember { mutableStateOf<AutoReplyRule?>(null) }
     var editingSteps by remember { mutableStateOf<Pair<String, List<AutoReplyStep>>?>(null) }
-    val groupRuleListState = rememberLazyListState()
-    val privateRuleListState = rememberLazyListState()
-    var ruleChatScope by remember { mutableStateOf(AutoReplySettings.TARGET_GROUP) }
-    var ruleQuery by remember { mutableStateOf("") }
-    val ruleEditorListState = rememberLazyListState()
-    val autoAcceptListState = rememberLazyListState()
-    val greetAcceptedListState = rememberLazyListState()
+    val scopes = remember { listOf(AutoReplySettings.TARGET_GROUP, AutoReplySettings.TARGET_PRIVATE) }
+    val ruleTabs = remember { SettingsTabsState(scopes.map(::autoReplyChatScopeLabel)) }
+    val ruleChatScope = scopes[ruleTabs.selectedIndex]
+    var ruleQuery by rememberTabSearch(ruleTabs)
+    val ruleEditorTabs = remember(editingRuleId, ruleChatScope) {
+        SettingsTabsState(listOf("基础设置", "生效范围", "触发方式", "回复"))
+    }
     val autoAcceptLabelListState = rememberLazyListState()
     val greetAcceptedLabelListState = rememberLazyListState()
     val autoAcceptAutomationKeys = remember {
@@ -11211,6 +11167,8 @@ internal fun AutoReplyMiuixPage(
         )
     }
 
+    fun AutoReplyRule.matches(id: String?) = chatScope == ruleChatScope && this.id == id
+
     fun saveRules(next: List<AutoReplyRule>) {
         settings.saveRules(next)
         rules = next
@@ -11220,6 +11178,9 @@ internal fun AutoReplyMiuixPage(
         }
     }
 
+    val friendDrafts = rememberSaveableStateHolder()
+    val autoAcceptTabs = rememberSettingsTabs("回复设置", "自动标签", "自动备注")
+    val greetAcceptedTabs = rememberSettingsTabs("回复设置", "自动标签", "自动备注")
     val autoReplyRoute = if (editingSteps != null) "steps" else route
     SettingsRouteTransition(
         targetState = autoReplyRoute,
@@ -11240,7 +11201,7 @@ internal fun AutoReplyMiuixPage(
                         else -> {
                             val id = editingRuleId
                             if (id != null) {
-                                val updated = (editingRuleDraft ?: rules.firstOrNull { it.id == id })
+                                val updated = (editingRuleDraft ?: rules.firstOrNull { it.matches(id) })
                                     ?.copy(steps = steps)
                                 if (updated != null) {
                                     editingRuleDraft = updated
@@ -11256,10 +11217,10 @@ internal fun AutoReplyMiuixPage(
             }
         "rules" -> AutoReplyRuleListPage(
             chatScope = ruleChatScope,
+            tabs = ruleTabs,
             rules = rules.filter { it.chatScope == ruleChatScope },
             query = ruleQuery,
             onQueryChange = { ruleQuery = it },
-            listState = if (ruleChatScope == AutoReplySettings.TARGET_GROUP) groupRuleListState else privateRuleListState,
             onBack = { route = "main" },
             onAdd = {
                 val rule = AutoReplyRule(
@@ -11286,35 +11247,35 @@ internal fun AutoReplyMiuixPage(
                     editingRuleDraft = rule
                     route = "ruleEditor"
                 } else {
-                    saveRules(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
+                    saveRules(rules.map { if (it.matches(rule.id)) it.copy(enabled = enabled) else it })
                 }
             },
             onDelete = { rule ->
-                saveRules(rules.filterNot { it.id == rule.id })
+                saveRules(rules.filterNot { it.matches(rule.id) })
                 Toast.makeText(context, "规则已删除", Toast.LENGTH_SHORT).show()
             },
             onBatchDelete = { targets ->
                 val targetIds = targets.mapTo(HashSet()) { it.id }
-                saveRules(rules.filterNot { it.id in targetIds })
+                saveRules(rules.filterNot { it.chatScope == ruleChatScope && it.id in targetIds })
                 Toast.makeText(context, "已删除 ${targets.size} 条规则", Toast.LENGTH_SHORT).show()
             }
         )
         "ruleEditor" -> {
-            val rule = editingRuleDraft ?: rules.firstOrNull { it.id == editingRuleId }
+            val rule = editingRuleDraft ?: rules.firstOrNull { it.matches(editingRuleId) }
             if (rule == null) {
                 editingRuleDraft = null
                 route = "rules"
             } else {
                 AutoReplyRuleEditorPage(
                     rule = rule,
-                    listState = ruleEditorListState,
+                    tabs = ruleEditorTabs,
                     onBack = {
                         editingRuleDraft = null
                         route = "rules"
                     },
                     onSave = { saved ->
-                        saveRules(if (rules.any { it.id == saved.id }) {
-                            rules.map { if (it.id == saved.id) saved else it }
+                        saveRules(if (rules.any { it.matches(saved.id) }) {
+                            rules.map { if (it.matches(saved.id)) saved else it }
                         } else rules + saved)
                         editingRuleDraft = null
                         Toast.makeText(context, "规则已保存", Toast.LENGTH_SHORT).show()
@@ -11328,21 +11289,26 @@ internal fun AutoReplyMiuixPage(
                 )
             }
         }
-        "autoAccept" -> AutoReplyFriendPage(
-            context = context,
-            title = "好友请求处理",
-            sp = sp,
-            enabledKey = AutoReplySettings.KEY_AUTO_ACCEPT_ENABLE,
-            delayKey = AutoReplySettings.KEY_AUTO_ACCEPT_DELAY_MS,
-            tagEnabledKey = AutoReplySettings.KEY_AUTO_ACCEPT_TAG_ENABLE,
-            tagNameKey = AutoReplySettings.KEY_AUTO_ACCEPT_TAG_NAME,
-            steps = settings.autoAcceptSteps(),
-            listState = autoAcceptListState,
-            onBack = { route = "main" },
-            automationKeys = autoAcceptAutomationKeys,
-            onSelectLabels = { route = "autoAcceptLabels" },
-            onEditSteps = { editingSteps = "好友请求回复" to settings.autoAcceptSteps() }
-        )
+        "autoAccept" -> friendDrafts.SaveableStateProvider(currentRoute) {
+            AutoReplyFriendPage(
+                context = context,
+                title = "好友请求处理",
+                sp = sp,
+                enabledKey = AutoReplySettings.KEY_AUTO_ACCEPT_ENABLE,
+                delayKey = AutoReplySettings.KEY_AUTO_ACCEPT_DELAY_MS,
+                tagEnabledKey = AutoReplySettings.KEY_AUTO_ACCEPT_TAG_ENABLE,
+                tagNameKey = AutoReplySettings.KEY_AUTO_ACCEPT_TAG_NAME,
+                steps = settings.autoAcceptSteps(),
+                tabs = autoAcceptTabs,
+                onBack = {
+                    friendDrafts.removeState(currentRoute)
+                    route = "main"
+                },
+                automationKeys = autoAcceptAutomationKeys,
+                onSelectLabels = { route = "autoAcceptLabels" },
+                onEditSteps = { editingSteps = "好友请求回复" to settings.autoAcceptSteps() }
+            )
+        }
         "autoAcceptLabels" -> AutoReplyLabelPickerPage(
             context = context,
             sp = sp,
@@ -11350,21 +11316,26 @@ internal fun AutoReplyMiuixPage(
             listState = autoAcceptLabelListState,
             onBack = { route = "autoAccept" }
         )
-        "greetAccepted" -> AutoReplyFriendPage(
-            context = context,
-            title = "通过后欢迎语",
-            sp = sp,
-            enabledKey = AutoReplySettings.KEY_GREET_ACCEPTED_ENABLE,
-            delayKey = AutoReplySettings.KEY_GREET_ACCEPTED_DELAY_MS,
-            tagEnabledKey = AutoReplySettings.KEY_GREET_ACCEPTED_TAG_ENABLE,
-            tagNameKey = AutoReplySettings.KEY_GREET_ACCEPTED_TAG_NAME,
-            steps = settings.greetAcceptedSteps(),
-            listState = greetAcceptedListState,
-            onBack = { route = "main" },
-            automationKeys = greetAcceptedAutomationKeys,
-            onSelectLabels = { route = "greetAcceptedLabels" },
-            onEditSteps = { editingSteps = "通过后欢迎语" to settings.greetAcceptedSteps() }
-        )
+        "greetAccepted" -> friendDrafts.SaveableStateProvider(currentRoute) {
+            AutoReplyFriendPage(
+                context = context,
+                title = "通过后欢迎语",
+                sp = sp,
+                enabledKey = AutoReplySettings.KEY_GREET_ACCEPTED_ENABLE,
+                delayKey = AutoReplySettings.KEY_GREET_ACCEPTED_DELAY_MS,
+                tagEnabledKey = AutoReplySettings.KEY_GREET_ACCEPTED_TAG_ENABLE,
+                tagNameKey = AutoReplySettings.KEY_GREET_ACCEPTED_TAG_NAME,
+                steps = settings.greetAcceptedSteps(),
+                tabs = greetAcceptedTabs,
+                onBack = {
+                    friendDrafts.removeState(currentRoute)
+                    route = "main"
+                },
+                automationKeys = greetAcceptedAutomationKeys,
+                onSelectLabels = { route = "greetAcceptedLabels" },
+                onEditSteps = { editingSteps = "通过后欢迎语" to settings.greetAcceptedSteps() }
+            )
+        }
         "greetAcceptedLabels" -> AutoReplyLabelPickerPage(
             context = context,
             sp = sp,
@@ -11378,11 +11349,7 @@ internal fun AutoReplyMiuixPage(
             sp = sp,
             rules = rules,
             onBack = onBack,
-            onOpenRules = {
-                ruleChatScope = it
-                ruleQuery = ""
-                route = "rules"
-            },
+            onOpenRules = { route = "rules" },
             onOpenAutoAccept = { route = "autoAccept" },
             onOpenGreetAccepted = { route = "greetAccepted" },
             onOpenAi = { route = "ai" }
@@ -11415,7 +11382,7 @@ fun Page(
     var pickerField by remember { mutableStateOf<AutoMessageForwardContactField?>(null) }
     var ruleQuery by remember { mutableStateOf("") }
     val ruleListState = rememberLazyListState()
-    val editorListState = rememberLazyListState()
+    val editorTabs = remember(draft?.id) { SettingsTabsState(listOf("基础设置", "会话范围", "消息过滤")) }
 
     fun saveRules(next: List<AutoMessageForwardRule>) {
         rules = next
@@ -11483,7 +11450,7 @@ fun Page(
                 } else {
                     AutoMessageForwardRuleEditorPage(
                         rule = current,
-                        listState = editorListState,
+                        tabs = editorTabs,
                         onBack = { route = AutoMessageForwardRoute.RULES },
                         onDraftChange = { draft = it },
                         onPickContacts = { next, field ->
@@ -11825,7 +11792,7 @@ internal fun AutoMessageForwardRuleListPage(
 @Composable
 internal fun AutoMessageForwardRuleEditorPage(
     rule: AutoMessageForwardRule,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onBack: () -> Unit,
     onDraftChange: (AutoMessageForwardRule) -> Unit,
     onPickContacts: (AutoMessageForwardRule, AutoMessageForwardContactField) -> Unit,
@@ -11850,101 +11817,100 @@ internal fun AutoMessageForwardRuleEditorPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
         ) {
-            item { SmallTitle(text = "基础") }
-            item {
-                SettingsCard {
-                    SwitchRow(current.enabled, "启用规则", "关闭后保留配置但不触发") { onDraftChange(current.copy(enabled = it)) }
-                    InsetDivider()
-                    SwitchRow(current.forwardOwnMessages, "转发自己发送的消息", "默认关闭；模块自动转发的消息不会再次触发") {
-                        onDraftChange(current.copy(forwardOwnMessages = it))
-                    }
-                    InsetDivider()
-                    SwitchRow(current.followSourceRecall, "跟随原消息撤回", "原消息撤回后，撤回该规则自动转发的消息") {
-                        onDraftChange(current.copy(followSourceRecall = it))
-                    }
-                    InsetDivider()
-                    InputRow("规则名称", "用于列表里识别规则", current.name) { onDraftChange(current.copy(name = it)) }
-                    InsetDivider()
-                    SwitchRow(current.delayEnabled, "延迟发送", "开启后按设置时间等待再转发") {
-                        onDraftChange(current.copy(delayEnabled = it))
-                    }
-                    if (current.delayEnabled) {
+            when (tabs.selectedIndex) {
+                0 -> item {
+                    SettingsCard {
+                        SwitchRow(current.enabled, "启用规则", "关闭后保留配置但不触发") { onDraftChange(current.copy(enabled = it)) }
                         InsetDivider()
-                        NumberInputRow("延迟时间", "单位秒，0 表示立即发送", current.delaySeconds.toString()) {
-                            onDraftChange(current.copy(delaySeconds = it.toLongOrNull()?.coerceAtLeast(0L) ?: 0L))
+                        SwitchRow(current.forwardOwnMessages, "转发自己发送的消息", "默认关闭；模块自动转发的消息不会再次触发") {
+                            onDraftChange(current.copy(forwardOwnMessages = it))
+                        }
+                        InsetDivider()
+                        SwitchRow(current.followSourceRecall, "跟随原消息撤回", "原消息撤回后，撤回该规则自动转发的消息") {
+                            onDraftChange(current.copy(followSourceRecall = it))
+                        }
+                        InsetDivider()
+                        InputRow("规则名称", "用于列表里识别规则", current.name) { onDraftChange(current.copy(name = it)) }
+                        InsetDivider()
+                        SwitchRow(current.delayEnabled, "延迟发送", "开启后按设置时间等待再转发") {
+                            onDraftChange(current.copy(delayEnabled = it))
+                        }
+                        if (current.delayEnabled) {
+                            InsetDivider()
+                            NumberInputRow("延迟时间", "单位秒，0 表示立即发送", current.delaySeconds.toString()) {
+                                onDraftChange(current.copy(delaySeconds = it.toLongOrNull()?.coerceAtLeast(0L) ?: 0L))
+                            }
                         }
                     }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "会话") }
-            item {
-                SettingsCard {
-                    ActionRow("监听会话", autoMessageForwardIdSummary(current.sourceIds, "未选择")) {
-                        onPickContacts(current, AutoMessageForwardContactField.SOURCES)
-                    }
-                    InsetDivider()
-                    ActionRow(
-                        "群成员范围",
-                        if (current.sourceMemberIds.isEmpty()) "不限群成员" else "已选择 ${current.sourceMemberIds.size} 个群成员"
-                    ) {
-                        if (current.sourceIds.none(::isAutoMessageForwardGroupId)) {
-                            Toast.makeText(context, "请先选择监听群聊", Toast.LENGTH_SHORT).show()
-                        } else {
-                            onPickMembers(current)
+                1 -> item {
+                    SettingsCard {
+                        ActionRow("监听会话", autoMessageForwardIdSummary(current.sourceIds, "未选择")) {
+                            onPickContacts(current, AutoMessageForwardContactField.SOURCES)
                         }
-                    }
-                    InsetDivider()
-                    ActionRow("转发会话", autoMessageForwardIdSummary(current.targetIds, "未选择")) {
-                        onPickContacts(current, AutoMessageForwardContactField.TARGETS)
-                    }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "消息类型") }
-            item {
-                SettingsCard {
-                    ActionRow("选择消息类型", autoMessageForwardTypeSummary(current.messageKinds)) {
-                        onPickTypes(current)
-                    }
-                    InsetDivider()
-                    SwitchRow(current.includeKeywordsEnabled, "包含关键词", "开启后仅转发命中关键词的消息") {
-                        onDraftChange(current.copy(includeKeywordsEnabled = it))
-                    }
-                    if (current.includeKeywordsEnabled) {
-                        InsetDivider()
-                        InputRow("包含关键词内容", "多个关键词用 |、逗号或换行分隔", current.includeKeywords, minLines = 2) {
-                            onDraftChange(current.copy(includeKeywords = it))
-                        }
-                    }
-                    InsetDivider()
-                    SwitchRow(current.excludeKeywordsEnabled, "排除关键词", "开启后不转发命中关键词的消息") {
-                        onDraftChange(current.copy(excludeKeywordsEnabled = it))
-                    }
-                    if (current.excludeKeywordsEnabled) {
-                        InsetDivider()
-                        InputRow("排除关键词内容", "多个关键词用 |、逗号或换行分隔", current.excludeKeywords, minLines = 2) {
-                            onDraftChange(current.copy(excludeKeywords = it))
-                        }
-                    }
-                    InsetDivider()
-                    SwitchRow(current.replaceKeywordsEnabled, "替换关键词", "转发普通文字前按多条规则替换正文") {
-                        onDraftChange(current.copy(replaceKeywordsEnabled = it))
-                    }
-                    if (current.replaceKeywordsEnabled) {
                         InsetDivider()
                         ActionRow(
-                            "替换规则",
-                            if (current.keywordReplacements.isEmpty()) {
-                                "暂无规则"
-                            } else {
-                                "已设置 ${current.keywordReplacements.size} 条规则"
-                            }
+                            "群成员范围",
+                            if (current.sourceMemberIds.isEmpty()) "不限群成员" else "已选择 ${current.sourceMemberIds.size} 个群成员"
                         ) {
-                            onPickReplacementRules(current)
+                            if (current.sourceIds.none(::isAutoMessageForwardGroupId)) {
+                                Toast.makeText(context, "请先选择监听群聊", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onPickMembers(current)
+                            }
+                        }
+                        InsetDivider()
+                        ActionRow("转发会话", autoMessageForwardIdSummary(current.targetIds, "未选择")) {
+                            onPickContacts(current, AutoMessageForwardContactField.TARGETS)
+                        }
+                    }
+                }
+                else -> item {
+                    SettingsCard {
+                        ActionRow("选择消息类型", autoMessageForwardTypeSummary(current.messageKinds)) {
+                            onPickTypes(current)
+                        }
+                        InsetDivider()
+                        SwitchRow(current.includeKeywordsEnabled, "包含关键词", "开启后仅转发命中关键词的消息") {
+                            onDraftChange(current.copy(includeKeywordsEnabled = it))
+                        }
+                        if (current.includeKeywordsEnabled) {
+                            InsetDivider()
+                            InputRow("包含关键词内容", "多个关键词用 |、逗号或换行分隔", current.includeKeywords, minLines = 2) {
+                                onDraftChange(current.copy(includeKeywords = it))
+                            }
+                        }
+                        InsetDivider()
+                        SwitchRow(current.excludeKeywordsEnabled, "排除关键词", "开启后不转发命中关键词的消息") {
+                            onDraftChange(current.copy(excludeKeywordsEnabled = it))
+                        }
+                        if (current.excludeKeywordsEnabled) {
+                            InsetDivider()
+                            InputRow("排除关键词内容", "多个关键词用 |、逗号或换行分隔", current.excludeKeywords, minLines = 2) {
+                                onDraftChange(current.copy(excludeKeywords = it))
+                            }
+                        }
+                        InsetDivider()
+                        SwitchRow(current.replaceKeywordsEnabled, "替换关键词", "转发普通文字前按多条规则替换正文") {
+                            onDraftChange(current.copy(replaceKeywordsEnabled = it))
+                        }
+                        if (current.replaceKeywordsEnabled) {
+                            InsetDivider()
+                            ActionRow(
+                                "替换规则",
+                                if (current.keywordReplacements.isEmpty()) {
+                                    "暂无规则"
+                                } else {
+                                    "已设置 ${current.keywordReplacements.size} 条规则"
+                                }
+                            ) {
+                                onPickReplacementRules(current)
+                            }
                         }
                     }
                 }
@@ -12068,7 +12034,7 @@ internal fun AutoReplyMainPage(
     sp: SharedPreferences,
     rules: List<AutoReplyRule>,
     onBack: () -> Unit,
-    onOpenRules: (Int) -> Unit,
+    onOpenRules: () -> Unit,
     onOpenAutoAccept: () -> Unit,
     onOpenGreetAccepted: () -> Unit,
     onOpenAi: () -> Unit
@@ -12105,7 +12071,7 @@ internal fun AutoReplyMainPage(
                 SettingsCard {
                     SwitchRow(enabled, "启用自动回复", "需先配置并启用回复规则；仅配置 AI 不会自动回复") { requested ->
                         if (requested && enableIssue != null) {
-                            Toast.makeText(context, "$enableIssue，请先在下方选择群聊或私聊回复规则进行配置", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "$enableIssue，请先在下方配置回复规则", Toast.LENGTH_LONG).show()
                         } else {
                             enabled = requested
                             sp.edit().putBoolean(AutoReplySettings.KEY_ENABLE, requested).apply()
@@ -12113,7 +12079,7 @@ internal fun AutoReplyMainPage(
                     }
                     if (enableIssue != null) {
                         InsetDivider()
-                        EmptyText("$enableIssue。请从下方的群聊回复规则或私聊回复规则中配置。")
+                        EmptyText("$enableIssue。请先在下方配置回复规则。")
                     }
                     InsetDivider()
                     SwitchRow(excludedTalkersEnabled, "排除指定会话", "开启后不回复指定会话的消息") {
@@ -12128,13 +12094,12 @@ internal fun AutoReplyMainPage(
                         }
                     }
                     InsetDivider()
-                    ActionRow("群聊回复规则", autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_GROUP)) {
-                        onOpenRules(AutoReplySettings.TARGET_GROUP)
-                    }
-                    InsetDivider()
-                    ActionRow("私聊回复规则", autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_PRIVATE)) {
-                        onOpenRules(AutoReplySettings.TARGET_PRIVATE)
-                    }
+                    ActionRow(
+                        "回复规则",
+                        "群聊 " + autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_GROUP) +
+                            " · 私聊 " + autoReplyRuleCountSummary(rules, AutoReplySettings.TARGET_PRIVATE),
+                        onOpenRules
+                    )
                     InsetDivider()
                     ActionRow("好友请求处理", "自动同意好友申请并按步骤发送欢迎内容", onOpenAutoAccept)
                     InsetDivider()
@@ -12150,10 +12115,10 @@ internal fun AutoReplyMainPage(
 @Composable
 internal fun AutoReplyRuleListPage(
     chatScope: Int,
+    tabs: SettingsTabsState,
     rules: List<AutoReplyRule>,
     query: String,
     onQueryChange: (String) -> Unit,
-    listState: LazyListState,
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (AutoReplyRule) -> Unit,
@@ -12163,9 +12128,10 @@ internal fun AutoReplyRuleListPage(
 ) {
     val context = LocalContext.current
     val aiSummaries = remember(context) { autoReplyAiSummaries(context) }
-    var batchDeleteMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val batchSelections = remember { mutableStateMapOf<Int, Set<String>>() }
+    val batchDeleteMode = chatScope in batchSelections
+    val selectedIds = batchSelections[chatScope].orEmpty()
+    var showDeleteConfirm by remember(chatScope) { mutableStateOf(false) }
     val visible = rules.filter {
         val lower = query.trim().lowercase(Locale.US)
         lower.isBlank() ||
@@ -12178,8 +12144,8 @@ internal fun AutoReplyRuleListPage(
     val selectedRules = visible.filter { it.id in selectedIds }
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
-        title = "${autoReplyChatScopeLabel(chatScope)}回复规则",
-        largeTitle = "${autoReplyChatScopeLabel(chatScope)}回复规则",
+        title = "回复规则",
+        largeTitle = "回复规则",
         scrollBehavior = scrollBehavior,
         bottomBar = {
             if (batchDeleteMode) {
@@ -12194,13 +12160,12 @@ internal fun AutoReplyRuleListPage(
                     },
                     secondaryText = "取消",
                     onSecondaryClick = {
-                        batchDeleteMode = false
-                        selectedIds = emptySet()
+                        batchSelections.remove(chatScope)
                     },
                     middleText = if (visibleIds.isEmpty()) null else if (allVisibleSelected) "取消全选" else "全选",
                     onMiddleClick = if (visibleIds.isEmpty()) null else {
                         {
-                            selectedIds = if (allVisibleSelected) {
+                            batchSelections[chatScope] = if (allVisibleSelected) {
                                 selectedIds - visibleIds
                             } else {
                                 selectedIds + visibleIds
@@ -12217,17 +12182,16 @@ internal fun AutoReplyRuleListPage(
                     middleText = if (rules.isEmpty()) null else "批量删除",
                     onMiddleClick = if (rules.isEmpty()) null else {
                         {
-                            batchDeleteMode = true
-                            selectedIds = emptySet()
+                            batchSelections[chatScope] = emptySet()
                         }
                     }
                 )
             }
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
         ) {
             item {
@@ -12256,7 +12220,7 @@ internal fun AutoReplyRuleListPage(
                                     ),
                                     selected = rule.id in selectedIds,
                                     onClick = {
-                                        selectedIds = if (rule.id in selectedIds) {
+                                        batchSelections[chatScope] = if (rule.id in selectedIds) {
                                             selectedIds - rule.id
                                         } else {
                                             selectedIds + rule.id
@@ -12289,8 +12253,7 @@ internal fun AutoReplyRuleListPage(
         onConfirm = {
             val targets = selectedRules
             showDeleteConfirm = false
-            batchDeleteMode = false
-            selectedIds = emptySet()
+            batchSelections.remove(chatScope)
             onBatchDelete(targets)
         }
     )
@@ -12299,7 +12262,7 @@ internal fun AutoReplyRuleListPage(
 @Composable
 internal fun AutoReplyRuleEditorPage(
     rule: AutoReplyRule,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onBack: () -> Unit,
     onSave: (AutoReplyRule) -> Unit,
     onDraftChange: (AutoReplyRule) -> Unit,
@@ -12358,7 +12321,7 @@ internal fun AutoReplyRuleEditorPage(
             }
             AutoReplyEditorRoute.Main -> AutoReplyRuleEditorContent(
                 rule = current,
-                listState = listState,
+                tabs = tabs,
                 onRuleChange = {
                     current = it
                     onDraftChange(it)
@@ -12381,7 +12344,7 @@ internal fun AutoReplyRuleEditorPage(
 @Composable
 internal fun AutoReplyRuleEditorContent(
     rule: AutoReplyRule,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onRuleChange: (AutoReplyRule) -> Unit,
     onBack: () -> Unit,
     onSave: () -> Unit,
@@ -12406,161 +12369,162 @@ internal fun AutoReplyRuleEditorContent(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
         ) {
-            item { SmallTitle(text = "基础") }
-            item {
-                SettingsCard {
-                    SwitchRow(current.enabled, "启用规则", "关闭后保留配置但不触发") { onRuleChange(current.copy(enabled = it)) }
-                    InsetDivider()
-                    InputRow("规则名称", "用于列表里识别规则", current.name) { onRuleChange(current.copy(name = it)) }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "范围") }
-            item {
-                SettingsCard {
-                    PopupOptionRow(
-                        title = "生效范围",
-                        summary = autoReplyTargetLabel(current.targetMode, current.chatScope),
-                        options = autoReplyTargetOptions(current.chatScope),
-                        currentValue = if (groupRule && current.targetMode == AutoReplySettings.TARGET_ALL)
-                            AutoReplySettings.TARGET_GROUP else current.targetMode,
-                        onValueChanged = { onRuleChange(current.copy(targetMode = it)) }
-                    )
-                    val specific = current.targetMode == AutoReplySettings.TARGET_SPECIFIC
-                    val ids = if (specific) current.targetIds else current.excludedIds
-                    val action = if (specific) "指定" else "排除"
-                    val title = "选择${action}${if (groupRule) "群聊" else "私聊会话"}"
-                    val selectedIds = ids.filter { isAutoReplyGroupId(it) == groupRule }
-                    InsetDivider()
-                    ActionRow(title, autoReplySelectedIdSummary(formatIds(selectedIds))) {
-                        onContactPicker(ContactPickerRequest(
-                            title = title,
-                            mode = if (groupRule) ContactPickerMode.GROUPS else ContactPickerMode.PRIVATE_CHATS,
-                            multiSelect = true,
-                            existingValue = formatIds(selectedIds),
-                            onValue = {
-                                val nextIds = (ids - selectedIds.toSet()) +
-                                    parseIds(it).filter { id -> isAutoReplyGroupId(id) == groupRule }
-                                onRuleChange(if (specific) current.copy(targetIds = nextIds) else current.copy(excludedIds = nextIds))
-                            },
-                            enableLabels = !groupRule,
-                            preserveMissingSelections = true
-                        ))
-                    }
-                    if (groupRule) {
+            if (tabs.selectedIndex == 0) {
+                item {
+                    SettingsCard {
+                        SwitchRow(current.enabled, "启用规则", "关闭后保留配置但不触发") { onRuleChange(current.copy(enabled = it)) }
                         InsetDivider()
-                        val members = if (specific) current.includedGroupMembers else current.excludedGroupMembers
-                        val memberTitle = "选择${action}群成员"
-                        val scopedMembers = members.filter { AutoReplySettings.isGroupMemberTargetId(it) }
-                        ActionRow(memberTitle, autoReplySelectedIdSummary(formatIds(scopedMembers))) {
-                            onGroupMemberPicker(GroupMemberPickerRequest(
-                                title = memberTitle,
-                                existingValue = formatIds(scopedMembers),
+                        InputRow("规则名称", "用于列表里识别规则", current.name) { onRuleChange(current.copy(name = it)) }
+                    }
+                }
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
+                        PopupOptionRow(
+                            title = "生效范围",
+                            summary = autoReplyTargetLabel(current.targetMode, current.chatScope),
+                            options = autoReplyTargetOptions(current.chatScope),
+                            currentValue = if (groupRule && current.targetMode == AutoReplySettings.TARGET_ALL)
+                                AutoReplySettings.TARGET_GROUP else current.targetMode,
+                            onValueChanged = { onRuleChange(current.copy(targetMode = it)) }
+                        )
+                        val specific = current.targetMode == AutoReplySettings.TARGET_SPECIFIC
+                        val ids = if (specific) current.targetIds else current.excludedIds
+                        val action = if (specific) "指定" else "排除"
+                        val title = "选择${action}${if (groupRule) "群聊" else "私聊会话"}"
+                        val selectedIds = ids.filter { isAutoReplyGroupId(it) == groupRule }
+                        InsetDivider()
+                        ActionRow(title, autoReplySelectedIdSummary(formatIds(selectedIds))) {
+                            onContactPicker(ContactPickerRequest(
+                                title = title,
+                                mode = if (groupRule) ContactPickerMode.GROUPS else ContactPickerMode.PRIVATE_CHATS,
+                                multiSelect = true,
+                                existingValue = formatIds(selectedIds),
                                 onValue = {
-                                    val next = (members - scopedMembers.toSet()) + parseIds(it)
-                                    onRuleChange(if (specific) current.copy(includedGroupMembers = next)
-                                        else current.copy(excludedGroupMembers = next))
-                                }
+                                    val nextIds = (ids - selectedIds.toSet()) +
+                                        parseIds(it).filter { id -> isAutoReplyGroupId(id) == groupRule }
+                                    onRuleChange(if (specific) current.copy(targetIds = nextIds) else current.copy(excludedIds = nextIds))
+                                },
+                                enableLabels = !groupRule,
+                                preserveMissingSelections = true
                             ))
                         }
-                        val crossGroupMembers = members.filter { AutoReplySettings.isPrivateTargetId(it) }
-                        if (crossGroupMembers.isNotEmpty()) {
+                        if (groupRule) {
                             InsetDivider()
-                            ActionRow("${action}跨群成员", "已选择 ${crossGroupMembers.size} 人；对这些成员在所有群的消息生效") {
-                                onContactPicker(ContactPickerRequest(
-                                    title = "${action}跨群成员",
-                                    mode = ContactPickerMode.FRIENDS,
-                                    multiSelect = true,
-                                    existingValue = formatIds(crossGroupMembers),
-                                    preserveMissingSelections = true,
+                            val members = if (specific) current.includedGroupMembers else current.excludedGroupMembers
+                            val memberTitle = "选择${action}群成员"
+                            val scopedMembers = members.filter { AutoReplySettings.isGroupMemberTargetId(it) }
+                            ActionRow(memberTitle, autoReplySelectedIdSummary(formatIds(scopedMembers))) {
+                                onGroupMemberPicker(GroupMemberPickerRequest(
+                                    title = memberTitle,
+                                    existingValue = formatIds(scopedMembers),
                                     onValue = {
-                                        val next = (members - crossGroupMembers.toSet()) + parseIds(it)
+                                        val next = (members - scopedMembers.toSet()) + parseIds(it)
                                         onRuleChange(if (specific) current.copy(includedGroupMembers = next)
                                             else current.copy(excludedGroupMembers = next))
                                     }
                                 ))
                             }
+                            val crossGroupMembers = members.filter { AutoReplySettings.isPrivateTargetId(it) }
+                            if (crossGroupMembers.isNotEmpty()) {
+                                InsetDivider()
+                                ActionRow("${action}跨群成员", "已选择 ${crossGroupMembers.size} 人；对这些成员在所有群的消息生效") {
+                                    onContactPicker(ContactPickerRequest(
+                                        title = "${action}跨群成员",
+                                        mode = ContactPickerMode.FRIENDS,
+                                        multiSelect = true,
+                                        existingValue = formatIds(crossGroupMembers),
+                                        preserveMissingSelections = true,
+                                        onValue = {
+                                            val next = (members - crossGroupMembers.toSet()) + parseIds(it)
+                                            onRuleChange(if (specific) current.copy(includedGroupMembers = next)
+                                                else current.copy(excludedGroupMembers = next))
+                                        }
+                                    ))
+                                }
+                            }
                         }
                     }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "触发方式") }
-            item {
-                SettingsCard {
-                    PopupOptionRow(
-                        title = "匹配方式",
-                        summary = autoReplyMatchLabel(current.matchType),
-                        options = autoReplyMatchOptions(),
-                        currentValue = current.matchType,
-                        onValueChanged = {
-                            onRuleChange(
-                                current.copy(
-                                    matchType = it,
-                                    keyword = if (it == AutoReplySettings.MATCH_ANY) "" else current.keyword
+            } else if (tabs.selectedIndex == 2) {
+                item {
+                    SettingsCard {
+                        PopupOptionRow(
+                            title = "匹配方式",
+                            summary = autoReplyMatchLabel(current.matchType),
+                            options = autoReplyMatchOptions(),
+                            currentValue = current.matchType,
+                            onValueChanged = {
+                                onRuleChange(
+                                    current.copy(
+                                        matchType = it,
+                                        keyword = if (it == AutoReplySettings.MATCH_ANY) "" else current.keyword
+                                    )
                                 )
+                            }
+                        )
+                        if (current.matchType != AutoReplySettings.MATCH_ANY) {
+                            InsetDivider()
+                            InputRow("关键词", "多个关键词用 |、逗号或换行分隔", current.keyword, minLines = 2) {
+                                onRuleChange(current.copy(keyword = it))
+                            }
+                        }
+                        InsetDivider()
+                        InputRow("排除关键词", "包含任一关键词时不触发，多个用 |、逗号或换行分隔", current.excludedKeywords, minLines = 2) {
+                            onRuleChange(current.copy(excludedKeywords = it))
+                        }
+                        if (groupRule) {
+                            InsetDivider()
+                            PopupOptionRow(
+                                title = "@ 触发",
+                                summary = autoReplyAtLabel(current.atTrigger),
+                                options = autoReplyAtOptions(),
+                                currentValue = current.atTrigger,
+                                onValueChanged = { onRuleChange(current.copy(atTrigger = it)) }
                             )
                         }
-                    )
-                    if (current.matchType != AutoReplySettings.MATCH_ANY) {
-                        InsetDivider()
-                        InputRow("关键词", "多个关键词用 |、逗号或换行分隔", current.keyword, minLines = 2) {
-                            onRuleChange(current.copy(keyword = it))
-                        }
-                    }
-                    InsetDivider()
-                    InputRow("排除关键词", "包含任一关键词时不触发，多个用 |、逗号或换行分隔", current.excludedKeywords, minLines = 2) {
-                        onRuleChange(current.copy(excludedKeywords = it))
-                    }
-                    if (groupRule) {
                         InsetDivider()
                         PopupOptionRow(
-                            title = "@ 触发",
-                            summary = autoReplyAtLabel(current.atTrigger),
-                            options = autoReplyAtOptions(),
-                            currentValue = current.atTrigger,
-                            onValueChanged = { onRuleChange(current.copy(atTrigger = it)) }
+                            title = "拍一拍",
+                            summary = autoReplyPatLabel(current.patTrigger),
+                            options = autoReplyPatOptions(),
+                            currentValue = current.patTrigger,
+                            onValueChanged = { onRuleChange(current.copy(patTrigger = it)) }
                         )
                     }
-                    InsetDivider()
-                    PopupOptionRow(
-                        title = "拍一拍",
-                        summary = autoReplyPatLabel(current.patTrigger),
-                        options = autoReplyPatOptions(),
-                        currentValue = current.patTrigger,
-                        onValueChanged = { onRuleChange(current.copy(patTrigger = it)) }
-                    )
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "时间与频率") }
-            item {
-                SettingsCard {
-                    TimeOfDayPickerRow("开始时间", current.startTime, allowEmpty = true) {
-                        onRuleChange(current.copy(startTime = it))
-                    }
-                    InsetDivider()
-                    TimeOfDayPickerRow("结束时间", current.endTime, allowEmpty = true) {
-                        onRuleChange(current.copy(endTime = it))
-                    }
-                    InsetDivider()
-                    NumberInputRow("最大回复次数", "0 表示不限制，按规则/会话/发送者统计", current.maxReplyCount.toString()) {
-                        onRuleChange(current.copy(maxReplyCount = it.toIntOrNull()?.coerceAtLeast(0) ?: 0))
-                    }
-                    InsetDivider()
-                    NumberInputRow("回复冷却时间", "单位秒，0 表示不限制；同一规则在同一会话内冷却", current.cooldownSeconds.toString()) {
-                        onRuleChange(current.copy(cooldownSeconds = it.toLongOrNull()?.coerceAtLeast(0L) ?: 0L))
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "时间与频率") }
+                item {
+                    SettingsCard {
+                        TimeOfDayPickerRow("开始时间", current.startTime, allowEmpty = true) {
+                            onRuleChange(current.copy(startTime = it))
+                        }
+                        InsetDivider()
+                        TimeOfDayPickerRow("结束时间", current.endTime, allowEmpty = true) {
+                            onRuleChange(current.copy(endTime = it))
+                        }
+                        InsetDivider()
+                        NumberInputRow("最大回复次数", "0 表示不限制，按规则/会话/发送者统计", current.maxReplyCount.toString()) {
+                            onRuleChange(current.copy(maxReplyCount = it.toIntOrNull()?.coerceAtLeast(0) ?: 0))
+                        }
+                        InsetDivider()
+                        NumberInputRow("回复冷却时间", "单位秒，0 表示不限制；同一规则在同一会话内冷却", current.cooldownSeconds.toString()) {
+                            onRuleChange(current.copy(cooldownSeconds = it.toLongOrNull()?.coerceAtLeast(0L) ?: 0L))
+                        }
                     }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "回复") }
-            item {
-                SettingsCard {
-                    SwitchRow(current.replyAsQuote, "引用回复", "文本和 AI 可引用原消息回复") { onRuleChange(current.copy(replyAsQuote = it)) }
-                    InsetDivider()
-                    ActionRow("回复步骤", describeAutoReplySteps(current.steps), onEditSteps)
+            } else {
+                item {
+                    SettingsCard {
+                        SwitchRow(current.replyAsQuote, "引用回复", "文本和 AI 可引用原消息回复") { onRuleChange(current.copy(replyAsQuote = it)) }
+                        InsetDivider()
+                        ActionRow("回复步骤", describeAutoReplySteps(current.steps), onEditSteps)
+                    }
                 }
             }
         }
@@ -12577,25 +12541,24 @@ internal fun AutoReplyFriendPage(
     tagEnabledKey: String,
     tagNameKey: String,
     steps: List<AutoReplyStep>,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onBack: () -> Unit,
     automationKeys: AutoReplyFriendAutomationKeys?,
     onSelectLabels: (() -> Unit)?,
     onEditSteps: () -> Unit
 ) {
-    var delayMs by remember { mutableStateOf(sp.getLong(delayKey, 2000L).coerceAtLeast(0L).toString()) }
-    var tagName by remember { mutableStateOf(sp.getString(tagNameKey, "") ?: "") }
-    var labelDateFormat by remember {
+    var delayMs by rememberSaveable { mutableStateOf(sp.getLong(delayKey, 2000L).coerceAtLeast(0L).toString()) }
+    var tagName by rememberSaveable { mutableStateOf(sp.getString(tagNameKey, "") ?: "") }
+    var labelDateFormat by rememberSaveable {
         mutableStateOf(sp.getString(automationKeys?.labelDateFormat ?: "", "yyyy-MM-dd") ?: "yyyy-MM-dd")
     }
     val selectedLabelNames = sp.getString(automationKeys?.labelSelectedNames ?: "", "") ?: ""
-    var remarkDateFormat by remember {
+    var remarkDateFormat by rememberSaveable {
         mutableStateOf(sp.getString(automationKeys?.remarkDateFormat ?: "", "yyMMdd") ?: "yyMMdd")
     }
-    var remarkCustomText by remember {
+    var remarkCustomText by rememberSaveable {
         mutableStateOf(sp.getString(automationKeys?.remarkCustomText ?: "", "") ?: "")
     }
-    val hasAutomation = automationKeys != null && onSelectLabels != null
     var labelDateEnabled by remember { mutableStateOf(automationKeys?.let { sp.getBoolean(it.labelDateEnable, false) } ?: false) }
     var labelExistingEnabled by remember { mutableStateOf(automationKeys?.let { sp.getBoolean(it.labelExistingEnable, false) } ?: false) }
     var remarkDateEnabled by remember { mutableStateOf(automationKeys?.let { sp.getBoolean(it.remarkDateEnable, false) } ?: false) }
@@ -12628,19 +12591,21 @@ internal fun AutoReplyFriendPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
         ) {
             item {
                 SettingsCard {
-                    SwitchRow(sp, enabledKey, "启用", "开启后自动处理这个场景", false)
-                    InsetDivider()
-                    NumberInputRow("延迟发送", "单位 ms，通过好友后等待再发欢迎内容", delayMs) { delayMs = it }
-                    if (hasAutomation) {
-                        val keys = automationKeys!!
+                    if (tabs.selectedIndex == 0) {
+                        SwitchRow(sp, enabledKey, "启用", "开启后自动处理这个场景", false)
                         InsetDivider()
+                        NumberInputRow("延迟发送", "单位 ms，通过好友后等待再发欢迎内容", delayMs) { delayMs = it }
+                        InsetDivider()
+                        ActionRow("回复步骤", describeAutoReplySteps(steps), onEditSteps)
+                    } else if (automationKeys != null && onSelectLabels != null && tabs.selectedIndex == 1) {
+                        val keys = automationKeys
                         SwitchRow(sp, keys.labelNewFriendEnable, "自动标签新加好友", "给好友添加“新加好友”标签", false)
                         InsetDivider()
                         SwitchRow(labelDateEnabled, "自动标签日期", "按日期格式生成一个标签") {
@@ -12658,9 +12623,10 @@ internal fun AutoReplyFriendPage(
                         }
                         if (labelExistingEnabled) {
                             InsetDivider()
-                            ActionRow("选择标签", autoReplyLabelSummary(selectedLabelNames), onSelectLabels!!)
+                            ActionRow("选择标签", autoReplyLabelSummary(selectedLabelNames), onSelectLabels)
                         }
-                        InsetDivider()
+                    } else if (automationKeys != null && onSelectLabels != null) {
+                        val keys = automationKeys
                         SwitchRow(sp, keys.remarkNewFriendEnable, "自动备注新加好友", "备注里加入“新加好友”", false)
                         InsetDivider()
                         SwitchRow(sp, keys.remarkNicknameSuffixEnable, "加昵称后面", "备注格式为微信昵称 + 备注内容", false)
@@ -12683,7 +12649,6 @@ internal fun AutoReplyFriendPage(
                             InputRow("备注自定义文本", "例如 渠道A", remarkCustomText) { remarkCustomText = it }
                         }
                     } else {
-                        InsetDivider()
                         SwitchRow(tagEnabled, "自动打标签", "处理后把好友加入指定标签") {
                             tagEnabled = it
                             sp.edit().putBoolean(tagEnabledKey, it).apply()
@@ -12693,8 +12658,6 @@ internal fun AutoReplyFriendPage(
                             InputRow("标签名称", "标签需要微信里已存在", tagName) { tagName = it }
                         }
                     }
-                    InsetDivider()
-                    ActionRow("回复步骤", describeAutoReplySteps(steps), onEditSteps)
                 }
             }
         }
@@ -12914,13 +12877,13 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
     var configs by remember { mutableStateOf(settings.zhiliaConfigs()) }
     var activeName by remember { mutableStateOf(settings.activeZhiliaName()) }
     val activeConfig = configs.firstOrNull { it.name == activeName } ?: configs.firstOrNull() ?: settings.activeZhiliaConfig()
-    var cfgName by remember(activeName, configs) { mutableStateOf(activeConfig.name) }
-    var apiKey by remember(activeName, configs) { mutableStateOf(activeConfig.apiKey) }
-    var apiBase by remember(activeName, configs) { mutableStateOf(activeConfig.apiBaseUrl) }
-    var apiPath by remember(activeName, configs) { mutableStateOf(activeConfig.apiPath) }
-    var model by remember(activeName, configs) { mutableStateOf(activeConfig.model) }
-    var prompt by remember(activeName, configs) { mutableStateOf(activeConfig.systemPrompt) }
-    var contextLimit by remember(activeName, configs) { mutableStateOf(activeConfig.contextLimit.toString()) }
+    var cfgName by remember(activeConfig) { mutableStateOf(activeConfig.name) }
+    var apiKey by remember(activeConfig) { mutableStateOf(activeConfig.apiKey) }
+    var apiBase by remember(activeConfig) { mutableStateOf(activeConfig.apiBaseUrl) }
+    var apiPath by remember(activeConfig) { mutableStateOf(activeConfig.apiPath) }
+    var model by remember(activeConfig) { mutableStateOf(activeConfig.model) }
+    var prompt by remember(activeConfig) { mutableStateOf(activeConfig.systemPrompt) }
+    var contextLimit by remember(activeConfig) { mutableStateOf(activeConfig.contextLimit.toString()) }
     var modelQuery by remember { mutableStateOf("") }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var favoriteModels by remember(apiBase) { mutableStateOf(settings.favoriteModels(apiBase)) }
@@ -12937,9 +12900,8 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
     var route by remember { mutableStateOf<AutoReplyAiRoute>(AutoReplyAiRoute.Main) }
     var zhiliaPendingName by remember { mutableStateOf(activeName) }
     var pendingModel by remember { mutableStateOf(model) }
-    val mainListState = rememberLazyListState()
-    val xiaozhiListState = rememberLazyListState()
-    val zhiliaListState = rememberLazyListState()
+    val tabs = remember { SettingsTabsState(AutoReplyAiTab.entries.map { it.label }) }
+    val hermes by remember(context, scope) { lazy { HermesAgentEditor(context, scope) } }
     val zhiliaConfigListState = rememberLazyListState()
     val zhiliaModelListState = rememberLazyListState()
 
@@ -13077,7 +13039,10 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
         }
     }
 
-    fun fetchXiaozhiAgents(openPicker: Boolean) {
+    // 异步结果只在对应服务的编辑页打开选择器。
+    fun canOpenPicker(tab: AutoReplyAiTab) = tabs.selectedIndex == tab.ordinal && route == AutoReplyAiRoute.Main
+
+    fun fetchXiaozhiAgents() {
         if (xiaozhiNeedToken()) return
         xiaozhiConsoleResult = "正在拉取智能体..."
         scope.launch {
@@ -13087,7 +13052,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
             result.onSuccess { agents ->
                 xiaozhiAgents = agents
                 xiaozhiConsoleResult = "已拉取 ${agents.size} 个智能体"
-                if (openPicker && agents.isNotEmpty()) {
+                if (canOpenPicker(AutoReplyAiTab.XIAOZHI) && agents.isNotEmpty()) {
                     val currentIndex = agents.indexOfFirst { it.id == xiaozhiConsoleAgentId }.coerceAtLeast(0)
                     route = AutoReplyAiRoute.OptionPicker(
                         OptionPickerRequest(
@@ -13107,7 +13072,6 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                     xiaozhiVoiceRole = agent.voice
                                     settings.saveXiaozhiConfig(currentXiaozhiConfig())
                                 }
-                                route = AutoReplyAiRoute.Xiaozhi
                             }
                         )
                     )
@@ -13118,7 +13082,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
         }
     }
 
-    fun fetchXiaozhiModels(openPicker: Boolean) {
+    fun fetchXiaozhiModels() {
         if (xiaozhiNeedToken()) return
         xiaozhiConsoleResult = "正在拉取模型列表..."
         scope.launch {
@@ -13128,7 +13092,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
             result.onSuccess { models ->
                 xiaozhiModels = models
                 xiaozhiConsoleResult = "已拉取 ${models.size} 个模型"
-                if (openPicker && models.isNotEmpty()) {
+                if (canOpenPicker(AutoReplyAiTab.XIAOZHI) && models.isNotEmpty()) {
                     val currentIndex = models.indexOfFirst { it.id == xiaozhiConsoleModel }.coerceAtLeast(0)
                     route = AutoReplyAiRoute.OptionPicker(
                         OptionPickerRequest(
@@ -13140,7 +13104,6 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                     xiaozhiConsoleModel = item.id
                                     settings.saveXiaozhiConfig(currentXiaozhiConfig())
                                 }
-                                route = AutoReplyAiRoute.Xiaozhi
                             }
                         )
                     )
@@ -13151,7 +13114,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
         }
     }
 
-    fun fetchXiaozhiVoices(openPicker: Boolean) {
+    fun fetchXiaozhiVoices() {
         if (xiaozhiNeedToken()) return
         xiaozhiConsoleResult = "正在拉取语音角色..."
         scope.launch {
@@ -13161,7 +13124,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
             result.onSuccess { voices ->
                 xiaozhiVoices = voices
                 xiaozhiConsoleResult = "已拉取 ${voices.size} 个语音角色"
-                if (openPicker && voices.isNotEmpty()) {
+                if (canOpenPicker(AutoReplyAiTab.XIAOZHI) && voices.isNotEmpty()) {
                     val currentIndex = voices.indexOfFirst { it.id == xiaozhiVoiceRole }.coerceAtLeast(0)
                     route = AutoReplyAiRoute.OptionPicker(
                         OptionPickerRequest(
@@ -13175,7 +13138,6 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                     xiaozhiVoiceRole = item.id
                                     settings.saveXiaozhiConfig(currentXiaozhiConfig())
                                 }
-                                route = AutoReplyAiRoute.Xiaozhi
                             }
                         )
                     )
@@ -13269,60 +13231,37 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
         label = "AutoReplyAiRoute",
         depthOf = { it.depth() }
     ) { currentRoute ->
+        val scrollBehavior = MiuixScrollBehavior()
+        val tab = AutoReplyAiTab.entries[tabs.selectedIndex]
         when (currentRoute) {
-            AutoReplyAiRoute.Main -> {
-                val scrollBehavior = MiuixScrollBehavior()
-                PageScaffold(
-                    title = "AI 配置",
-                    largeTitle = "AI 配置",
-                    scrollBehavior = scrollBehavior,
-                    bottomBar = { BottomActionBar("返回", onBack) }
-                ) { padding ->
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-                        state = mainListState,
-                        contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
-                    ) {
-                        item { SmallTitle(text = "配置分组") }
-                        item {
-                            SettingsCard {
-                                ActionRow("小智AI配置", xiaozhiServe.ifBlank { "未设置 WebSocket 地址" }) {
-                                    route = AutoReplyAiRoute.Xiaozhi
-                                }
-                                InsetDivider()
-                                ActionRow("智聊AI配置", "当前启用：$activeName") {
-                                    route = AutoReplyAiRoute.Zhilia
-                                }
-                                InsetDivider()
-                                ActionRow("Hermes Agent", "独立配置、上游模型和会话管理") {
-                                    route = AutoReplyAiRoute.Hermes
-                                }
+            AutoReplyAiRoute.Main -> PageScaffold(
+                title = "AI 配置",
+                largeTitle = "AI 配置",
+                scrollBehavior = scrollBehavior,
+                bottomBar = {
+                    BottomActionBar(
+                        primaryText = "保存 " + tab.label,
+                        onPrimaryClick = {
+                            when (tab) {
+                                AutoReplyAiTab.XIAOZHI -> saveXiaozhi(showToast = true)
+                                AutoReplyAiTab.ZHILIA -> saveZhilia(showToast = true)
+                                AutoReplyAiTab.HERMES -> hermes.save()
                             }
-                        }
-                    }
+                        },
+                        secondaryText = "返回",
+                        onSecondaryClick = onBack
+                    )
                 }
-            }
-            AutoReplyAiRoute.Hermes -> HermesAgentMiuixPage(context) { route = AutoReplyAiRoute.Main }
-            AutoReplyAiRoute.Xiaozhi -> {
-                val scrollBehavior = MiuixScrollBehavior()
-                PageScaffold(
-                    title = "小智AI配置",
-                    largeTitle = "小智AI配置",
-                    scrollBehavior = scrollBehavior,
-                    bottomBar = {
-                        BottomActionBar(
-                            primaryText = "保存小智",
-                            onPrimaryClick = { saveXiaozhi(showToast = true) },
-                            secondaryText = "返回",
-                            onSecondaryClick = { route = AutoReplyAiRoute.Main }
-                        )
-                    }
-                ) { padding ->
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-                        state = xiaozhiListState,
-                        contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
-                    ) {
+            ) { padding ->
+                SettingsTabColumn(
+                    tabs = tabs,
+                    modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+                    contentPadding = PaddingValues(
+                        top = padding.calculateTopPadding() + 8.dp,
+                        bottom = padding.calculateBottomPadding() + 84.dp
+                    )
+                ) {
+                    if (tab == AutoReplyAiTab.XIAOZHI) {
                         item { SmallTitle(text = "连接地址") }
                         item {
                             SettingsCard {
@@ -13395,17 +13334,17 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                         item {
                             SettingsCard {
                                 ActionRow("选择智能体", xiaozhiAgentSummary(xiaozhiConsoleAgentId, xiaozhiAgents)) {
-                                    fetchXiaozhiAgents(openPicker = true)
+                                    fetchXiaozhiAgents()
                                 }
                                 InsetDivider()
                                 InfoRow("Agent ID", xiaozhiConsoleAgentId.ifBlank { "未选择" })
                                 InsetDivider()
                                 ActionRow("选择模型", xiaozhiModelSummary(xiaozhiConsoleModel, xiaozhiModels)) {
-                                    fetchXiaozhiModels(openPicker = true)
+                                    fetchXiaozhiModels()
                                 }
                                 InsetDivider()
                                 ActionRow("选择语音角色", xiaozhiVoiceSummary(xiaozhiVoiceRole, xiaozhiVoices)) {
-                                    fetchXiaozhiVoices(openPicker = true)
+                                    fetchXiaozhiVoices()
                                 }
                                 InsetDivider()
                                 ActionRow("保存到小智控制台", "读取当前智能体配置后只替换模型和语音角色") {
@@ -13512,29 +13451,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                 }
                             }
                         }
-                    }
-                }
-            }
-            AutoReplyAiRoute.Zhilia -> {
-                val scrollBehavior = MiuixScrollBehavior()
-                PageScaffold(
-                    title = "智聊AI配置",
-                    largeTitle = "智聊AI配置",
-                    scrollBehavior = scrollBehavior,
-                    bottomBar = {
-                        BottomActionBar(
-                            primaryText = "保存智聊",
-                            onPrimaryClick = { saveZhilia(showToast = true) },
-                            secondaryText = "返回",
-                            onSecondaryClick = { route = AutoReplyAiRoute.Main }
-                        )
-                    }
-                ) { padding ->
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-                        state = zhiliaListState,
-                        contentPadding = PaddingValues(top = padding.calculateTopPadding() + 8.dp, bottom = padding.calculateBottomPadding() + 84.dp)
-                    ) {
+                    } else if (tab == AutoReplyAiTab.ZHILIA) {
                         item { SmallTitle(text = "当前配置") }
                         item {
                             SettingsCard {
@@ -13597,11 +13514,15 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                 }
                             }
                         }
+                    } else {
+                        hermes.settingsItems(this) {
+                            if (canOpenPicker(AutoReplyAiTab.HERMES)) route = AutoReplyAiRoute.HermesModels
+                        }
                     }
                 }
             }
+            AutoReplyAiRoute.HermesModels -> hermes.ModelPicker { route = AutoReplyAiRoute.Main }
             AutoReplyAiRoute.ZhiliaConfigs -> {
-                val scrollBehavior = MiuixScrollBehavior()
                 PageScaffold(
                     title = "智聊配置列表",
                     largeTitle = "智聊配置列表",
@@ -13611,7 +13532,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                             primaryText = "切换到所选",
                             onPrimaryClick = { switchZhiliaTo(zhiliaPendingName) },
                             secondaryText = "返回",
-                            onSecondaryClick = { route = AutoReplyAiRoute.Zhilia }
+                            onSecondaryClick = { route = AutoReplyAiRoute.Main }
                         )
                     }
                 ) { padding ->
@@ -13676,7 +13597,6 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                 }
             }
             AutoReplyAiRoute.ZhiliaModels -> {
-                val scrollBehavior = MiuixScrollBehavior()
                 PageScaffold(
                     title = "智聊模型选择",
                     largeTitle = "智聊模型选择",
@@ -13689,7 +13609,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
                                 Toast.makeText(context, "已选择模型: $pendingModel", Toast.LENGTH_SHORT).show()
                             },
                             secondaryText = "返回",
-                            onSecondaryClick = { route = AutoReplyAiRoute.Zhilia }
+                            onSecondaryClick = { route = AutoReplyAiRoute.Main }
                         )
                     }
                 ) { padding ->
@@ -13752,7 +13672,7 @@ internal fun AutoReplyAiPage(context: Context, sp: SharedPreferences, onBack: ()
             is AutoReplyAiRoute.OptionPicker -> {
                 OptionPickerPage(
                     request = currentRoute.request,
-                    onBack = { route = AutoReplyAiRoute.Xiaozhi },
+                    onBack = { route = AutoReplyAiRoute.Main },
                     onSelected = { currentRoute.request.onSelected(it) }
                 )
             }
@@ -14417,9 +14337,7 @@ internal fun CustomNotificationMainPage(
 internal fun CustomNotificationRuleListPage(
     context: Context,
     rules: List<CustomNotificationRule>,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    listState: LazyListState,
+    filters: ConversationRuleFilters,
     onBack: () -> Unit,
     onSaveRules: (List<CustomNotificationRule>) -> Unit,
     onEditRule: (String) -> Unit,
@@ -14427,9 +14345,10 @@ internal fun CustomNotificationRuleListPage(
     onBatchEdit: () -> Unit,
     onAddRules: () -> Unit
 ) {
-    var category by remember { mutableStateOf(ConversationRuleCategory.ALL) }
+    val category = filters.category
+    var query by filters.query
     var batchDeleteMode by remember { mutableStateOf(false) }
-    var selectedTalkers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTalkers by filters.rememberSelection(batchDeleteMode)
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val scrollBehavior = MiuixScrollBehavior()
     val lower = query.trim().lowercase(Locale.US)
@@ -14442,7 +14361,7 @@ internal fun CustomNotificationRuleListPage(
     }.sortedWith(compareBy<CustomNotificationRule> { !it.enabled }.thenBy { it.group }.thenBy { it.label.lowercase(Locale.US) })
     val visibleTalkers = visible.mapTo(LinkedHashSet()) { it.talker }
     val allVisibleSelected = visibleTalkers.isNotEmpty() && visibleTalkers.all { it in selectedTalkers }
-    val selectedRules = rules.filter { it.talker in selectedTalkers }
+    val selectedRules = visible.filter { it.talker in selectedTalkers }
     PageScaffold(
         title = "会话规则",
         largeTitle = "会话规则",
@@ -14491,9 +14410,9 @@ internal fun CustomNotificationRuleListPage(
             }
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = filters.tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
@@ -14501,15 +14420,7 @@ internal fun CustomNotificationRuleListPage(
         ) {
             item {
                 SettingsCard {
-                    ConversationRuleCategoryTabs(
-                        selected = category,
-                        onSelected = { category = it }
-                    )
-                }
-            }
-            item {
-                SettingsCard {
-                    InputRow("搜索", "昵称 / wxid / 群号", query, onValueChange = onQueryChange)
+                    InputRow("搜索", "昵称 / wxid / 群号", query) { query = it }
                 }
             }
             if (rules.isNotEmpty() && !batchDeleteMode) {
@@ -14614,6 +14525,7 @@ internal fun CustomNotificationBatchEditorPage(
     var applyAtRules by remember { mutableStateOf(false) }
     var blockAtAll by remember { mutableStateOf(false) }
     var blockAtMe by remember { mutableStateOf(false) }
+    val tabs = rememberSettingsTabs("基础设置", "通知提醒", "静默与过滤")
     val scrollBehavior = MiuixScrollBehavior()
     PageScaffold(
         title = "批量配置",
@@ -14660,114 +14572,117 @@ internal fun CustomNotificationBatchEditorPage(
             )
         }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "应用范围") }
-            item { SettingsCard { EmptyText("只会修改已勾选“应用”的项目，未勾选的设置保持原样。群聊专属的 @ 规则只影响群聊规则。") } }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "基础") }
-            item {
-                SettingsCard {
-                    SwitchRow(applyEnabled, "应用启用状态", "批量开关会话规则") { applyEnabled = it }
-                    if (applyEnabled) {
+            if (tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "应用范围") }
+                item { SettingsCard { EmptyText("只会修改已勾选“应用”的项目，未勾选的设置保持原样。群聊专属的 @ 规则只影响群聊规则。") } }
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "基础") }
+                item {
+                    SettingsCard {
+                        SwitchRow(applyEnabled, "应用启用状态", "批量开关会话规则") { applyEnabled = it }
+                        if (applyEnabled) {
+                            InsetDivider()
+                            SwitchRow(enabled, "启用规则", "关闭后不再接管对应会话通知") { enabled = it }
+                        }
                         InsetDivider()
-                        SwitchRow(enabled, "启用规则", "关闭后不再接管对应会话通知") { enabled = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyMode, "应用免打扰", "批量设置是否弹自定义通知") { applyMode = it }
-                    if (applyMode) {
+                        SwitchRow(applyMode, "应用免打扰", "批量设置是否弹自定义通知") { applyMode = it }
+                        if (applyMode) {
+                            InsetDivider()
+                            SwitchRow(dnd, "免打扰", "开启后不弹自定义通知，只拦截原生通知") { dnd = it }
+                        }
                         InsetDivider()
-                        SwitchRow(dnd, "免打扰", "开启后不弹自定义通知，只拦截原生通知") { dnd = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyIgnoreWechatDnd, "应用微信免打扰策略", "批量设置是否忽略微信原生会话免打扰") {
-                        applyIgnoreWechatDnd = it
-                    }
-                    if (applyIgnoreWechatDnd) {
-                        InsetDivider()
-                        SwitchRow(
-                            ignoreWechatDnd,
-                            "忽略微信自带的消息免打扰",
-                            "开启后，对应会话在微信中设置免打扰仍会弹出自定义通知"
-                        ) { ignoreWechatDnd = it }
-                    }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "提醒") }
-            item {
-                SettingsCard {
-                    SwitchRow(applyVibrate, "应用震动", "批量修改震动状态") { applyVibrate = it }
-                    if (applyVibrate) {
-                        InsetDivider()
-                        SwitchRow(vibrate, "震动", "通知时震动") { vibrate = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applySound, "应用铃声", "批量修改铃声状态，不修改每个会话已选铃声文件") { applySound = it }
-                    if (applySound) {
-                        InsetDivider()
-                        SwitchRow(sound, "铃声", "通知时播放铃声") { sound = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyMarkRead, "应用已读按钮", "批量修改通知栏已读按钮") { applyMarkRead = it }
-                    if (applyMarkRead) {
-                        InsetDivider()
-                        SwitchRow(markRead, "已读按钮", "通知栏直接标记当前会话已读") { markRead = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyQuickReply, "应用快捷回复", "批量修改通知栏快捷回复") { applyQuickReply = it }
-                    if (applyQuickReply) {
-                        InsetDivider()
-                        SwitchRow(quickReply, "快捷回复", "通知栏直接回复文本消息") { quickReply = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyQuoteQuickReply, "应用引用消息回复", "批量修改快捷回复是否引用原消息") {
-                        applyQuoteQuickReply = it
-                    }
-                    if (applyQuoteQuickReply) {
-                        InsetDivider()
-                        SwitchRow(quoteQuickReply, "引用消息回复", "快捷回复时引用触发通知的原消息") {
-                            quoteQuickReply = it
+                        SwitchRow(applyIgnoreWechatDnd, "应用微信免打扰策略", "批量设置是否忽略微信原生会话免打扰") {
+                            applyIgnoreWechatDnd = it
+                        }
+                        if (applyIgnoreWechatDnd) {
+                            InsetDivider()
+                            SwitchRow(
+                                ignoreWechatDnd,
+                                "忽略微信自带的消息免打扰",
+                                "开启后，对应会话在微信中设置免打扰仍会弹出自定义通知"
+                            ) { ignoreWechatDnd = it }
                         }
                     }
-                    InsetDivider()
-                    SwitchRow(applyMergeByTalker, "应用通知展示方式", "批量设置同会话通知合并或分散") { applyMergeByTalker = it }
-                    if (applyMergeByTalker) {
-                        InsetDivider()
-                        SwitchRow(mergeByTalker, "合并同会话通知", "同一 wxid 的新消息更新到一条通知") { mergeByTalker = it }
-                    }
-                    InsetDivider()
-                    SwitchRow(applyShowDetail, "应用消息详情", "批量修改通知内容是否显示详情") { applyShowDetail = it }
-                    if (applyShowDetail) {
-                        InsetDivider()
-                        SwitchRow(showDetail, "显示消息详情", "关闭后只显示收到一条新消息") { showDetail = it }
-                    }
                 }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "静默与群聊") }
-            item {
-                SettingsCard {
-                    SwitchRow(applyMute, "应用静默时段", "批量修改时段静默") { applyMute = it }
-                    if (applyMute) {
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
+                        SwitchRow(applyVibrate, "应用震动", "批量修改震动状态") { applyVibrate = it }
+                        if (applyVibrate) {
+                            InsetDivider()
+                            SwitchRow(vibrate, "震动", "通知时震动") { vibrate = it }
+                        }
                         InsetDivider()
-                        SwitchRow(muteEnable, "开启时段静默", "指定时间内不弹通知") { muteEnable = it }
-                        if (muteEnable) {
+                        SwitchRow(applySound, "应用铃声", "批量修改铃声状态，不修改每个会话已选铃声文件") { applySound = it }
+                        if (applySound) {
                             InsetDivider()
-                            TimeOfDayPickerRow("开始时间", muteStart) { muteStart = it }
+                            SwitchRow(sound, "铃声", "通知时播放铃声") { sound = it }
+                        }
+                        InsetDivider()
+                        SwitchRow(applyMarkRead, "应用已读按钮", "批量修改通知栏已读按钮") { applyMarkRead = it }
+                        if (applyMarkRead) {
                             InsetDivider()
-                            TimeOfDayPickerRow("结束时间", muteEnd) { muteEnd = it }
+                            SwitchRow(markRead, "已读按钮", "通知栏直接标记当前会话已读") { markRead = it }
+                        }
+                        InsetDivider()
+                        SwitchRow(applyQuickReply, "应用快捷回复", "批量修改通知栏快捷回复") { applyQuickReply = it }
+                        if (applyQuickReply) {
+                            InsetDivider()
+                            SwitchRow(quickReply, "快捷回复", "通知栏直接回复文本消息") { quickReply = it }
+                        }
+                        InsetDivider()
+                        SwitchRow(applyQuoteQuickReply, "应用引用消息回复", "批量修改快捷回复是否引用原消息") {
+                            applyQuoteQuickReply = it
+                        }
+                        if (applyQuoteQuickReply) {
+                            InsetDivider()
+                            SwitchRow(quoteQuickReply, "引用消息回复", "快捷回复时引用触发通知的原消息") {
+                                quoteQuickReply = it
+                            }
+                        }
+                        InsetDivider()
+                        SwitchRow(applyMergeByTalker, "应用通知展示方式", "批量设置同会话通知合并或分散") { applyMergeByTalker = it }
+                        if (applyMergeByTalker) {
+                            InsetDivider()
+                            SwitchRow(mergeByTalker, "合并同会话通知", "同一 wxid 的新消息更新到一条通知") { mergeByTalker = it }
+                        }
+                        InsetDivider()
+                        SwitchRow(applyShowDetail, "应用消息详情", "批量修改通知内容是否显示详情") { applyShowDetail = it }
+                        if (applyShowDetail) {
+                            InsetDivider()
+                            SwitchRow(showDetail, "显示消息详情", "关闭后只显示收到一条新消息") { showDetail = it }
                         }
                     }
-                    InsetDivider()
-                    SwitchRow(applyAtRules, "应用群聊 @ 规则", "只对群聊规则生效") { applyAtRules = it }
-                    if (applyAtRules) {
+                }
+            } else {
+                item {
+                    SettingsCard {
+                        SwitchRow(applyMute, "应用静默时段", "批量修改时段静默") { applyMute = it }
+                        if (applyMute) {
+                            InsetDivider()
+                            SwitchRow(muteEnable, "开启时段静默", "指定时间内不弹通知") { muteEnable = it }
+                            if (muteEnable) {
+                                InsetDivider()
+                                TimeOfDayPickerRow("开始时间", muteStart) { muteStart = it }
+                                InsetDivider()
+                                TimeOfDayPickerRow("结束时间", muteEnd) { muteEnd = it }
+                            }
+                        }
                         InsetDivider()
-                        SwitchRow(blockAtAll, "屏蔽@所有人", "命中 @所有人 时不弹通知") { blockAtAll = it }
-                        InsetDivider()
-                        SwitchRow(blockAtMe, "屏蔽@我", "命中 @我 时不弹通知") { blockAtMe = it }
+                        SwitchRow(applyAtRules, "应用群聊 @ 规则", "只对群聊规则生效") { applyAtRules = it }
+                        if (applyAtRules) {
+                            InsetDivider()
+                            SwitchRow(blockAtAll, "屏蔽@所有人", "命中 @所有人 时不弹通知") { blockAtAll = it }
+                            InsetDivider()
+                            SwitchRow(blockAtMe, "屏蔽@我", "命中 @我 时不弹通知") { blockAtMe = it }
+                        }
                     }
                 }
             }
@@ -14800,213 +14715,248 @@ internal fun CustomNotificationMissingRulePage(onBack: () -> Unit) {
 internal fun CustomNotificationRuleEditorPage(
     context: Context,
     initialRule: CustomNotificationRule,
-    listState: LazyListState,
     isDefault: Boolean = false,
     onBack: () -> Unit,
     onSave: (CustomNotificationRule) -> Unit,
     onDelete: () -> Unit,
-    onPickOnlyMembers: (String) -> Unit,
-    onPickBlockMembers: (String) -> Unit
+    onSaveMembers: (CustomNotificationRule) -> Unit = {}
 ) {
-    var enabled by remember(initialRule) { mutableStateOf(initialRule.enabled) }
-    var dnd by remember(initialRule) { mutableStateOf(initialRule.mode == CustomNotificationSettings.MODE_DND) }
-    var vibrate by remember(initialRule) { mutableStateOf(initialRule.vibrate) }
-    var sound by remember(initialRule) { mutableStateOf(initialRule.sound) }
-    var markRead by remember(initialRule) { mutableStateOf(initialRule.markRead) }
-    var quickReply by remember(initialRule) { mutableStateOf(initialRule.quickReply) }
-    var quoteQuickReply by remember(initialRule) { mutableStateOf(initialRule.quoteQuickReply) }
-    var mergeByTalker by remember(initialRule) { mutableStateOf(initialRule.mergeByTalker) }
-    var showDetail by remember(initialRule) { mutableStateOf(initialRule.showDetail) }
-    var ignoreWechatDnd by remember(initialRule) { mutableStateOf(initialRule.ignoreWechatDnd) }
-    var muteEnable by remember(initialRule) { mutableStateOf(initialRule.muteEnable) }
-    var muteStart by remember(initialRule) { mutableStateOf(initialRule.muteStart) }
-    var muteEnd by remember(initialRule) { mutableStateOf(initialRule.muteEnd) }
-    var ringtone by remember(initialRule) { mutableStateOf(initialRule.ringtone) }
-    var blockAtAll by remember(initialRule) { mutableStateOf(initialRule.blockAtAll) }
-    var blockAtMe by remember(initialRule) { mutableStateOf(initialRule.blockAtMe) }
-    var onlyMembers by remember(initialRule) { mutableStateOf(initialRule.onlyMembers) }
-    var blockMembers by remember(initialRule) { mutableStateOf(initialRule.blockMembers) }
-    val scrollBehavior = MiuixScrollBehavior()
+    var enabled by remember(initialRule.talker) { mutableStateOf(initialRule.enabled) }
+    var dnd by remember(initialRule.talker) { mutableStateOf(initialRule.mode == CustomNotificationSettings.MODE_DND) }
+    var vibrate by remember(initialRule.talker) { mutableStateOf(initialRule.vibrate) }
+    var sound by remember(initialRule.talker) { mutableStateOf(initialRule.sound) }
+    var markRead by remember(initialRule.talker) { mutableStateOf(initialRule.markRead) }
+    var quickReply by remember(initialRule.talker) { mutableStateOf(initialRule.quickReply) }
+    var quoteQuickReply by remember(initialRule.talker) { mutableStateOf(initialRule.quoteQuickReply) }
+    var mergeByTalker by remember(initialRule.talker) { mutableStateOf(initialRule.mergeByTalker) }
+    var showDetail by remember(initialRule.talker) { mutableStateOf(initialRule.showDetail) }
+    var ignoreWechatDnd by remember(initialRule.talker) { mutableStateOf(initialRule.ignoreWechatDnd) }
+    var muteEnable by remember(initialRule.talker) { mutableStateOf(initialRule.muteEnable) }
+    var muteStart by remember(initialRule.talker) { mutableStateOf(initialRule.muteStart) }
+    var muteEnd by remember(initialRule.talker) { mutableStateOf(initialRule.muteEnd) }
+    var ringtone by remember(initialRule.talker) { mutableStateOf(initialRule.ringtone) }
+    var blockAtAll by remember(initialRule.talker) { mutableStateOf(initialRule.blockAtAll) }
+    var blockAtMe by remember(initialRule.talker) { mutableStateOf(initialRule.blockAtMe) }
+    var onlyMembers by remember(initialRule.talker) { mutableStateOf(initialRule.onlyMembers) }
+    var blockMembers by remember(initialRule.talker) { mutableStateOf(initialRule.blockMembers) }
+    val tabs = rememberSettingsTabs("基础设置", "通知提醒", "静默与过滤")
+    var memberPicker by remember { mutableStateOf<GroupMemberPickerRequest?>(null) }
 
-    PageScaffold(
-        title = when {
-            isDefault && initialRule.official -> "默认公众号通知"
-            isDefault && initialRule.group -> "默认群聊通知"
-            isDefault -> "默认私聊通知"
-            initialRule.group -> "群聊通知配置"
-            initialRule.official -> "公众号通知配置"
-            else -> "私聊通知配置"
-        },
-        largeTitle = initialRule.label.ifBlank { initialRule.talker },
-        scrollBehavior = scrollBehavior,
-        bottomBar = {
-            BottomActionBar(
-                primaryText = "保存",
-                onPrimaryClick = {
-                    onSave(
-                        initialRule.copy(
-                            enabled = enabled,
-                            mode = if (dnd) CustomNotificationSettings.MODE_DND else CustomNotificationSettings.MODE_NOTIFY,
-                            vibrate = vibrate,
-                            sound = sound,
-                            markRead = markRead,
-                            quickReply = quickReply,
-                            quoteQuickReply = quoteQuickReply,
-                            mergeByTalker = mergeByTalker,
-                            showDetail = showDetail,
-                            ignoreWechatDnd = ignoreWechatDnd,
-                            muteEnable = muteEnable,
-                            muteStart = CustomNotificationSettings.normalizeTime(muteStart, CustomNotificationSettings.DEFAULT_MUTE_START),
-                            muteEnd = CustomNotificationSettings.normalizeTime(muteEnd, CustomNotificationSettings.DEFAULT_MUTE_END),
-                            ringtone = ringtone,
-                            blockAtAll = blockAtAll,
-                            blockAtMe = blockAtMe,
-                            onlyMembers = if (isDefault) "" else CustomNotificationSettings.normalizeMemberRules(onlyMembers),
-                            blockMembers = if (isDefault) "" else CustomNotificationSettings.normalizeMemberRules(blockMembers)
-                        )
-                    )
-                },
-                secondaryText = "返回",
-                onSecondaryClick = onBack
+    fun pickMembers(title: String, value: String, onValue: (String) -> Unit) {
+        memberPicker = GroupMemberPickerRequest(
+            title = title,
+            existingValue = memberRulesToGroupEntries(initialRule.talker, value),
+            onValue = onValue,
+            allowedGroupIds = setOf(initialRule.talker)
+        )
+    }
+
+    SettingsRouteTransition(
+        targetState = memberPicker,
+        label = "NotificationRuleEditor",
+        depthOf = { if (it == null) 0 else 1 }
+    ) { request ->
+        if (request != null) {
+            GroupMemberPickerPage(
+                context = context,
+                request = request,
+                onBack = { memberPicker = null },
+                onConfirm = { entries ->
+                    request.onValue(groupEntriesToMemberRules(initialRule.talker, entries))
+                    onSaveMembers(initialRule.copy(onlyMembers = onlyMembers, blockMembers = blockMembers))
+                    memberPicker = null
+                }
             )
+            return@SettingsRouteTransition
         }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding() + 8.dp,
-                bottom = padding.calculateBottomPadding() + 84.dp
-            )
-        ) {
-            item { SmallTitle(text = "会话") }
-            item {
-                SettingsCard {
-                    if (isDefault) {
-                        InfoRow(
-                            "类型",
-                            when {
-                                initialRule.official -> "未单独配置的公众号"
-                                initialRule.group -> "未单独配置的群聊"
-                                else -> "未单独配置的私聊"
-                            }
+        val scrollBehavior = MiuixScrollBehavior()
+        PageScaffold(
+            title = when {
+                isDefault && initialRule.official -> "默认公众号通知"
+                isDefault && initialRule.group -> "默认群聊通知"
+                isDefault -> "默认私聊通知"
+                initialRule.group -> "群聊通知配置"
+                initialRule.official -> "公众号通知配置"
+                else -> "私聊通知配置"
+            },
+            largeTitle = initialRule.label.ifBlank { initialRule.talker },
+            scrollBehavior = scrollBehavior,
+            bottomBar = {
+                BottomActionBar(
+                    primaryText = "保存",
+                    onPrimaryClick = {
+                        onSave(
+                            initialRule.copy(
+                                enabled = enabled,
+                                mode = if (dnd) CustomNotificationSettings.MODE_DND else CustomNotificationSettings.MODE_NOTIFY,
+                                vibrate = vibrate,
+                                sound = sound,
+                                markRead = markRead,
+                                quickReply = quickReply,
+                                quoteQuickReply = quoteQuickReply,
+                                mergeByTalker = mergeByTalker,
+                                showDetail = showDetail,
+                                ignoreWechatDnd = ignoreWechatDnd,
+                                muteEnable = muteEnable,
+                                muteStart = CustomNotificationSettings.normalizeTime(muteStart, CustomNotificationSettings.DEFAULT_MUTE_START),
+                                muteEnd = CustomNotificationSettings.normalizeTime(muteEnd, CustomNotificationSettings.DEFAULT_MUTE_END),
+                                ringtone = ringtone,
+                                blockAtAll = blockAtAll,
+                                blockAtMe = blockAtMe,
+                                onlyMembers = if (isDefault) "" else CustomNotificationSettings.normalizeMemberRules(onlyMembers),
+                                blockMembers = if (isDefault) "" else CustomNotificationSettings.normalizeMemberRules(blockMembers)
+                            )
                         )
-                    } else {
-                        InfoRow("名称", initialRule.label.ifBlank { initialRule.talker })
-                        InsetDivider()
-                        InfoRow("ID", initialRule.talker)
-                    }
-                }
+                    },
+                    secondaryText = "返回",
+                    onSecondaryClick = onBack
+                )
             }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "通知") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        enabled,
-                        if (isDefault) "启用默认规则" else "启用此会话规则",
-                        if (isDefault) "开启后接管未单独配置的对应会话通知" else "关闭后不再接管该会话通知"
-                    ) { enabled = it }
-                    InsetDivider()
-                    SwitchRow(dnd, "免打扰", "开启后不弹自定义通知，也会拦截原生通知") { dnd = it }
-                    InsetDivider()
-                    SwitchRow(
-                        ignoreWechatDnd,
-                        "忽略微信自带的消息免打扰",
-                        "开启后，该会话在微信中设置免打扰仍会弹出自定义通知"
-                    ) { ignoreWechatDnd = it }
-                    InsetDivider()
-                    SwitchRow(vibrate, "震动", "通知时震动") { vibrate = it }
-                    InsetDivider()
-                    SwitchRow(sound, "铃声", "通知时播放系统或自定义铃声") { sound = it }
-                    InsetDivider()
-                    SwitchRow(markRead, "已读按钮", "通知栏直接标记当前会话已读") { markRead = it }
-                    InsetDivider()
-                    SwitchRow(quickReply, "快捷回复", "通知栏直接回复文本消息") { quickReply = it }
-                    if (quickReply) {
-                        InsetDivider()
-                        SwitchRow(quoteQuickReply, "引用消息回复", "快捷回复时引用触发通知的原消息") {
-                            quoteQuickReply = it
-                        }
-                    }
-                    InsetDivider()
-                    SwitchRow(mergeByTalker, "合并同会话通知", "同一 wxid 的新消息更新到一条通知") { mergeByTalker = it }
-                    InsetDivider()
-                    SwitchRow(showDetail, "通知显示消息详情", "关闭后只显示收到一条新消息") { showDetail = it }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "铃声") }
-            item {
-                SettingsCard {
-                    ActionRow("选择系统铃声", ringtoneDisplayName(context, ringtone, RedPacketSettings.NOTIFY_SOUND_MODE_SYSTEM)) {
-                        val activity = context as? Activity
-                        if (activity == null) {
-                            Toast.makeText(context, "当前页面无法打开铃声选择器", Toast.LENGTH_SHORT).show()
-                        } else {
-                            RingtonePickerBridge.launchSystem(activity, ringtone) { picked ->
-                                ringtone = CustomNotificationRuntime.freezeRingtoneUri(context, picked)
-                                Toast.makeText(context, "铃声已选择，保存后生效", Toast.LENGTH_SHORT).show()
+        ) { padding ->
+            SettingsTabColumn(
+                tabs = tabs,
+                modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = PaddingValues(
+                    top = padding.calculateTopPadding() + 8.dp,
+                    bottom = padding.calculateBottomPadding() + 84.dp
+                )
+            ) {
+                if (tabs.selectedIndex == 0) {
+                    item { SmallTitle(text = "会话") }
+                    item {
+                        SettingsCard {
+                            if (isDefault) {
+                                InfoRow(
+                                    "类型",
+                                    when {
+                                        initialRule.official -> "未单独配置的公众号"
+                                        initialRule.group -> "未单独配置的群聊"
+                                        else -> "未单独配置的私聊"
+                                    }
+                                )
+                            } else {
+                                InfoRow("名称", initialRule.label.ifBlank { initialRule.talker })
+                                InsetDivider()
+                                InfoRow("ID", initialRule.talker)
                             }
                         }
                     }
-                    InsetDivider()
-                    ActionRow("从文件选择铃声", if (ringtone.isBlank()) "未选择" else ringtoneDisplayName(context, ringtone, RedPacketSettings.NOTIFY_SOUND_MODE_CUSTOM)) {
-                        val activity = context as? Activity
-                        if (activity == null) {
-                            Toast.makeText(context, "当前页面无法打开文件选择器", Toast.LENGTH_SHORT).show()
-                        } else {
-                            RingtonePickerBridge.launchFile(activity) { picked ->
-                                ringtone = CustomNotificationRuntime.freezeRingtoneUri(context, picked)
-                                Toast.makeText(context, "铃声已选择，保存后生效", Toast.LENGTH_SHORT).show()
+                    item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "通知") }
+                    item {
+                        SettingsCard {
+                            SwitchRow(
+                                enabled,
+                                if (isDefault) "启用默认规则" else "启用此会话规则",
+                                if (isDefault) "开启后接管未单独配置的对应会话通知" else "关闭后不再接管该会话通知"
+                            ) { enabled = it }
+                            InsetDivider()
+                            SwitchRow(dnd, "免打扰", "开启后不弹自定义通知，也会拦截原生通知") { dnd = it }
+                            InsetDivider()
+                            SwitchRow(
+                                ignoreWechatDnd,
+                                "忽略微信自带的消息免打扰",
+                                "开启后，该会话在微信中设置免打扰仍会弹出自定义通知"
+                            ) { ignoreWechatDnd = it }
+                        }
+                    }
+                    if (!isDefault) {
+                        item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "操作") }
+                        item {
+                            SettingsCard {
+                                ActionRow("删除规则", "移除该会话自定义通知配置") {
+                                    onDelete()
+                                }
                             }
                         }
                     }
-                    if (ringtone.isNotBlank()) {
-                        InsetDivider()
-                        ActionRow("清空铃声", "恢复跟随系统") {
-                            ringtone = ""
-                            Toast.makeText(context, "铃声已清空，保存后生效", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            }
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "静默时段") }
-            item {
-                SettingsCard {
-                    SwitchRow(muteEnable, "开启时段静默", "指定时间内不弹通知") { muteEnable = it }
-                    if (muteEnable) {
-                        InsetDivider()
-                        TimeOfDayPickerRow("开始时间", muteStart) { muteStart = it }
-                        InsetDivider()
-                        TimeOfDayPickerRow("结束时间", muteEnd) { muteEnd = it }
-                    }
-                }
-            }
-            if (initialRule.group) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "群聊过滤") }
-                item {
-                    SettingsCard {
-                        if (!isDefault) {
-                            ActionRow("仅显示成员通知", memberRulesSummary(onlyMembers)) {
-                                onPickOnlyMembers(onlyMembers)
+                } else if (tabs.selectedIndex == 1) {
+                    item {
+                        SettingsCard {
+                            SwitchRow(vibrate, "震动", "通知时震动") { vibrate = it }
+                            InsetDivider()
+                            SwitchRow(sound, "铃声", "通知时播放系统或自定义铃声") { sound = it }
+                            InsetDivider()
+                            SwitchRow(markRead, "已读按钮", "通知栏直接标记当前会话已读") { markRead = it }
+                            InsetDivider()
+                            SwitchRow(quickReply, "快捷回复", "通知栏直接回复文本消息") { quickReply = it }
+                            if (quickReply) {
+                                InsetDivider()
+                                SwitchRow(quoteQuickReply, "引用消息回复", "快捷回复时引用触发通知的原消息") {
+                                    quoteQuickReply = it
+                                }
                             }
                             InsetDivider()
-                            ActionRow("屏蔽成员通知", memberRulesSummary(blockMembers)) {
-                                onPickBlockMembers(blockMembers)
+                            SwitchRow(mergeByTalker, "合并同会话通知", "同一 wxid 的新消息更新到一条通知") { mergeByTalker = it }
+                            InsetDivider()
+                            SwitchRow(showDetail, "通知显示消息详情", "关闭后只显示收到一条新消息") { showDetail = it }
+                        }
+                    }
+                    item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "铃声") }
+                    item {
+                        SettingsCard {
+                            ActionRow("选择系统铃声", ringtoneDisplayName(context, ringtone, RedPacketSettings.NOTIFY_SOUND_MODE_SYSTEM)) {
+                                val activity = context as? Activity
+                                if (activity == null) {
+                                    Toast.makeText(context, "当前页面无法打开铃声选择器", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    RingtonePickerBridge.launchSystem(activity, ringtone) { picked ->
+                                        ringtone = CustomNotificationRuntime.freezeRingtoneUri(context, picked)
+                                        Toast.makeText(context, "铃声已选择，保存后生效", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                             InsetDivider()
+                            ActionRow("从文件选择铃声", if (ringtone.isBlank()) "未选择" else ringtoneDisplayName(context, ringtone, RedPacketSettings.NOTIFY_SOUND_MODE_CUSTOM)) {
+                                val activity = context as? Activity
+                                if (activity == null) {
+                                    Toast.makeText(context, "当前页面无法打开文件选择器", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    RingtonePickerBridge.launchFile(activity) { picked ->
+                                        ringtone = CustomNotificationRuntime.freezeRingtoneUri(context, picked)
+                                        Toast.makeText(context, "铃声已选择，保存后生效", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            if (ringtone.isNotBlank()) {
+                                InsetDivider()
+                                ActionRow("清空铃声", "恢复跟随系统") {
+                                    ringtone = ""
+                                    Toast.makeText(context, "铃声已清空，保存后生效", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
-                        SwitchRow(blockAtAll, "屏蔽@所有人", "命中 @所有人 时不弹通知") { blockAtAll = it }
-                        InsetDivider()
-                        SwitchRow(blockAtMe, "屏蔽@我", "命中 @我 时不弹通知") { blockAtMe = it }
                     }
-                }
-            }
-            if (!isDefault) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "操作") }
-                item {
-                    SettingsCard {
-                        ActionRow("删除规则", "移除该会话自定义通知配置") {
-                            onDelete()
+                } else {
+                    item { SmallTitle(text = "静默时段") }
+                    item {
+                        SettingsCard {
+                            SwitchRow(muteEnable, "开启时段静默", "指定时间内不弹通知") { muteEnable = it }
+                            if (muteEnable) {
+                                InsetDivider()
+                                TimeOfDayPickerRow("开始时间", muteStart) { muteStart = it }
+                                InsetDivider()
+                                TimeOfDayPickerRow("结束时间", muteEnd) { muteEnd = it }
+                            }
+                        }
+                    }
+                    if (initialRule.group) {
+                        item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "群聊过滤") }
+                        item {
+                            SettingsCard {
+                                if (!isDefault) {
+                                    ActionRow("仅显示成员通知", memberRulesSummary(onlyMembers)) {
+                                        pickMembers("仅显示成员通知", onlyMembers) { onlyMembers = it }
+                                    }
+                                    InsetDivider()
+                                    ActionRow("屏蔽成员通知", memberRulesSummary(blockMembers)) {
+                                        pickMembers("屏蔽成员通知", blockMembers) { blockMembers = it }
+                                    }
+                                    InsetDivider()
+                                }
+                                SwitchRow(blockAtAll, "屏蔽@所有人", "命中 @所有人 时不弹通知") { blockAtAll = it }
+                                InsetDivider()
+                                SwitchRow(blockAtMe, "屏蔽@我", "命中 @我 时不弹通知") { blockAtMe = it }
+                            }
                         }
                     }
                 }
@@ -15153,7 +15103,7 @@ internal fun KeywordNotificationMiuixPage(
     var keywords by remember { mutableStateOf(settings.keywords()) }
     var excludeContacts by remember { mutableStateOf(settings.excludeContacts()) }
     var includeContacts by remember { mutableStateOf(settings.includeContacts()) }
-    val keywordMainListState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("监控规则", "通知设置", "生效范围")
     val keywordListState = rememberLazyListState()
     var keywordQuery by remember { mutableStateOf("") }
 
@@ -15188,7 +15138,7 @@ internal fun KeywordNotificationMiuixPage(
                 keywords = keywords,
                 excludeContacts = excludeContacts,
                 includeContacts = includeContacts,
-                listState = keywordMainListState,
+                tabs = tabs,
                 onBack = onBack,
                 onOpenKeywords = { route = KeywordNotificationRoute.KeywordList },
                 onOpenTemplates = { route = KeywordNotificationRoute.TemplateEditor },
@@ -15286,7 +15236,7 @@ internal fun TextSpeechMiuixPage(
     val sp = remember { HchatStorage.preferences(context, TextSpeechSettings.PREFS_NAME) }
     var route by remember { mutableStateOf<TextSpeechRoute>(TextSpeechRoute.Main) }
     var allowedContacts by remember { mutableStateOf(settings.allowedContacts()) }
-    val mainListState = rememberLazyListState()
+    val tabs = rememberSettingsTabs("播报设置", "播报内容", "生效范围")
 
     fun saveAllowedContacts(ids: Set<String>) {
         allowedContacts = ids
@@ -15303,7 +15253,7 @@ internal fun TextSpeechMiuixPage(
                 provider = provider,
                 sp = sp,
                 allowedContacts = allowedContacts,
-                listState = mainListState,
+                tabs = tabs,
                 onBack = onBack,
                 onPickContacts = {
                     route = TextSpeechRoute.ContactPicker(
@@ -15341,7 +15291,7 @@ internal fun TextSpeechMainPage(
     provider: FeatureSettingsProvider,
     sp: SharedPreferences,
     allowedContacts: Set<String>,
-    listState: LazyListState,
+    tabs: SettingsTabsState,
     onBack: () -> Unit,
     onPickContacts: () -> Unit
 ) {
@@ -15480,84 +15430,92 @@ internal fun TextSpeechMainPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
+            showTabs = enabled,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "播报") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "自动播放语音",
-                        summary = "播报允许名单内收到的消息"
-                    ) {
-                        enabled = it
-                        sp.edit().putBoolean(TextSpeechSettings.KEY_ENABLE, it).apply()
-                    }
-                    if (enabled) {
-                        InsetDivider()
-                        PopupChoiceRow(
-                            title = "语音引擎",
-                            summary = "选择 TTS 播报使用的语音引擎",
-                            options = ttsEngineOptions,
-                            currentValue = ttsEngine,
-                            onValueChanged = {
-                                ttsEngine = it
-                                ttsVoice = TextSpeechSettings.DEFAULT_TTS_VOICE
+            if (!enabled || tabs.selectedIndex == 0) {
+                item { SmallTitle(text = "播报") }
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = enabled,
+                            title = "自动播放语音",
+                            summary = "播报允许名单内收到的消息"
+                        ) {
+                            enabled = it
+                            sp.edit().putBoolean(TextSpeechSettings.KEY_ENABLE, it).apply()
+                        }
+                        if (enabled) {
+                            InsetDivider()
+                            PopupChoiceRow(
+                                title = "语音引擎",
+                                summary = "选择 TTS 播报使用的语音引擎",
+                                options = ttsEngineOptions,
+                                currentValue = ttsEngine,
+                                onValueChanged = {
+                                    ttsEngine = it
+                                    ttsVoice = TextSpeechSettings.DEFAULT_TTS_VOICE
+                                    sp.edit()
+                                        .putString(TextSpeechSettings.KEY_TTS_ENGINE, it)
+                                        .putString(
+                                            TextSpeechSettings.KEY_TTS_VOICE,
+                                            TextSpeechSettings.DEFAULT_TTS_VOICE
+                                        )
+                                        .apply()
+                                }
+                            )
+                            InsetDivider()
+                            PopupChoiceRow(
+                                title = "播报角色",
+                                summary = when {
+                                    ttsVoiceLoading -> "正在读取所选引擎的播报角色"
+                                    ttsVoiceError.isNotBlank() -> "读取失败：$ttsVoiceError"
+                                    ttsFallbackEnginePackage.isNotBlank() ->
+                                        "系统默认不可用，已临时使用 $ttsFallbackEngineLabel"
+                                    ttsVoiceChoices.isEmpty() -> "所选引擎未提供可选角色，将跟随引擎默认"
+                                    else -> "选择所选引擎提供的播报角色"
+                                },
+                                options = ttsVoiceOptions,
+                                currentValue = ttsVoice,
+                                enabled = !ttsVoiceLoading,
+                                onValueChanged = {
+                                    ttsVoice = it
+                                    sp.edit().putString(TextSpeechSettings.KEY_TTS_VOICE, it).apply()
+                                }
+                            )
+                            InsetDivider()
+                            SwitchRow(
+                                checked = playVoiceMessages,
+                                title = "播放语音消息",
+                                summary = "收到语音时直接播放原语音，不使用 TTS"
+                            ) {
+                                playVoiceMessages = it
                                 sp.edit()
-                                    .putString(TextSpeechSettings.KEY_TTS_ENGINE, it)
-                                    .putString(
-                                        TextSpeechSettings.KEY_TTS_VOICE,
-                                        TextSpeechSettings.DEFAULT_TTS_VOICE
-                                    )
+                                    .putBoolean(TextSpeechSettings.KEY_PLAY_VOICE_MESSAGES, it)
                                     .apply()
                             }
-                        )
-                        InsetDivider()
-                        PopupChoiceRow(
-                            title = "播报角色",
-                            summary = when {
-                                ttsVoiceLoading -> "正在读取所选引擎的播报角色"
-                                ttsVoiceError.isNotBlank() -> "读取失败：$ttsVoiceError"
-                                ttsFallbackEnginePackage.isNotBlank() ->
-                                    "系统默认不可用，已临时使用 $ttsFallbackEngineLabel"
-                                ttsVoiceChoices.isEmpty() -> "所选引擎未提供可选角色，将跟随引擎默认"
-                                else -> "选择所选引擎提供的播报角色"
-                            },
-                            options = ttsVoiceOptions,
-                            currentValue = ttsVoice,
-                            enabled = !ttsVoiceLoading,
-                            onValueChanged = {
-                                ttsVoice = it
-                                sp.edit().putString(TextSpeechSettings.KEY_TTS_VOICE, it).apply()
+                            InsetDivider()
+                            SwitchRow(
+                                checked = volumeControl,
+                                title = "音键控制",
+                                summary = "音量减：暂停\n音量加：继续\n暂停时再按音量减：跳过"
+                            ) {
+                                volumeControl = it
+                                sp.edit().putBoolean(TextSpeechSettings.KEY_VOLUME_CONTROL, it).apply()
                             }
-                        )
-                        InsetDivider()
-                        SwitchRow(
-                            checked = playVoiceMessages,
-                            title = "播放语音消息",
-                            summary = "收到语音时直接播放原语音，不使用 TTS"
-                        ) {
-                            playVoiceMessages = it
-                            sp.edit()
-                                .putBoolean(TextSpeechSettings.KEY_PLAY_VOICE_MESSAGES, it)
-                                .apply()
                         }
-                        InsetDivider()
-                        SwitchRow(
-                            checked = volumeControl,
-                            title = "音键控制",
-                            summary = "音量减：暂停\n音量加：继续\n暂停时再按音量减：跳过"
-                        ) {
-                            volumeControl = it
-                            sp.edit().putBoolean(TextSpeechSettings.KEY_VOLUME_CONTROL, it).apply()
-                        }
-                        InsetDivider()
+                    }
+                }
+            }
+            if (enabled && tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = customAnnouncement,
                             title = "自定义播报内容",
@@ -15619,7 +15577,12 @@ internal fun TextSpeechMainPage(
                                     .apply()
                             }
                         }
-                        InsetDivider()
+                    }
+                }
+            }
+            if (enabled && tabs.selectedIndex == 2) {
+                item {
+                    SettingsCard {
                         SwitchRow(
                             checked = respectWechatDnd,
                             title = "免打扰不播报",
@@ -15692,6 +15655,7 @@ internal fun ZombieCheckMiuixPage(
 ) {
     val settings = remember { ZombieCheckSettings(context) }
     var route by remember { mutableStateOf<ZombieCheckRoute>(ZombieCheckRoute.Main) }
+    val tabs = rememberSettingsTabs("检测", "异常处理", "请求参数", "结果与日志")
     var targetIds by remember { mutableStateOf(settings.targetIds()) }
     var excludedIds by remember { mutableStateOf(settings.excludedIds()) }
     var pendingDeleteTargets by remember { mutableStateOf(emptyList<ZombieCheckDeleteTarget>()) }
@@ -15703,6 +15667,7 @@ internal fun ZombieCheckMiuixPage(
     ) { currentRoute ->
         when (currentRoute) {
             ZombieCheckRoute.Main -> ZombieCheckMainPage(
+                tabs = tabs,
                 context = context,
                 provider = provider,
                 targetIds = targetIds,
@@ -15793,6 +15758,7 @@ internal fun ZombieCheckMiuixPage(
 
 @Composable
 internal fun ZombieCheckMainPage(
+    tabs: SettingsTabsState,
     context: Context,
     provider: FeatureSettingsProvider,
     targetIds: Set<String>,
@@ -15819,7 +15785,6 @@ internal fun ZombieCheckMainPage(
     var retries by remember { mutableStateOf(sp.getInt(ZombieCheckSettings.KEY_MAX_RETRIES, ZombieCheckSettings.DEFAULT_MAX_RETRIES).toString()) }
     var deleteDelay by remember { mutableStateOf(sp.getInt(ZombieCheckSettings.KEY_DELETE_DELAY_SECONDS, ZombieCheckSettings.DEFAULT_DELETE_DELAY_SECONDS).toString()) }
     var confirmAutoDelete by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
 
     LaunchedEffect(Unit) {
@@ -15848,202 +15813,201 @@ internal fun ZombieCheckMainPage(
         scrollBehavior = scrollBehavior,
         bottomBar = { BottomActionBar("返回", onBack) }
     ) { padding ->
-        LazyColumn(
+        SettingsTabColumn(
+            tabs = tabs,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            state = listState,
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 84.dp
             )
         ) {
-            item { SmallTitle(text = "检测") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = enabled,
-                        title = "启用僵尸粉检测",
-                        summary = "使用微信转账下单接口核验好友关系，不会确认付款",
-                        onCheckedChange = {
-                            enabled = it
-                            sp.edit().putBoolean(ZombieCheckSettings.KEY_ENABLE, it).apply()
-                            if (!it && (snapshot.running || snapshot.deleting)) {
-                                toastResult(ZombieCheckController.pause())
-                            }
-                        }
-                    )
-                    InsetDivider()
-                    InfoRow("状态", if (snapshot.ready) snapshot.status else "检测接口定位中")
-                    InsetDivider()
-                    InfoRow(
-                        "进度",
-                        "已检测 ${snapshot.checkedCount}/${snapshot.totalCount}，异常 ${snapshot.deadCount}，失败 ${snapshot.unknownCount}"
-                    )
-                    if (snapshot.deleting || snapshot.deleteTotalCount > 0) {
-                        InsetDivider()
-                        InfoRow(
-                            "删除进度",
-                            "已处理 ${snapshot.deleteCompletedCount}/${snapshot.deleteTotalCount}，已提交 ${snapshot.deleteSuccessCount}，失败 ${snapshot.deleteFailureCount}"
-                        )
-                    }
-                    if (snapshot.currentName.isNotBlank()) {
-                        InsetDivider()
-                        InfoRow("当前好友", snapshot.currentName)
-                    }
-                    InsetDivider()
-                    ActionRow("检测范围", if (targetIds.isEmpty()) "全部好友" else "已选择 ${targetIds.size} 位好友", onPickTargets)
-                    InsetDivider()
-                    ActionRow("排除好友", if (excludedIds.isEmpty()) "未排除" else "已排除 ${excludedIds.size} 位好友", onPickExcluded)
-                    InsetDivider()
-                    ActionRow(
-                        if (snapshot.running || snapshot.deleting) "停止当前任务" else "开始 / 继续检测",
-                        when {
-                            snapshot.deleting -> "停止后不再删除剩余好友"
-                            snapshot.running -> "暂停后保留当前队列"
-                            else -> "按当前范围继续未完成进度"
-                        }
-                    ) {
-                        toastResult(
-                            if (snapshot.running || snapshot.deleting) {
-                                ZombieCheckController.pause()
-                            } else {
-                                ZombieCheckController.start()
-                            }
-                        )
-                    }
-                    InsetDivider()
-                    ActionRow("重置检测进度", "清空断点、结果和运行日志") {
-                        toastResult(ZombieCheckController.reset())
-                    }
-                }
-            }
-
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "异常处理") }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        checked = autoTag,
-                        title = "自动追加标签",
-                        summary = "保留好友现有标签后追加指定标签",
-                        onCheckedChange = {
-                            autoTag = it
-                            sp.edit().putBoolean(ZombieCheckSettings.KEY_AUTO_TAG, it).apply()
-                        }
-                    )
-                    if (autoTag) {
-                        InsetDivider()
-                        InputRow("标签名称", "检测到好友关系异常时追加", labelName) {
-                            labelName = it
-                            sp.edit().putString(ZombieCheckSettings.KEY_LABEL_NAME, it.trim()).apply()
-                        }
-                    }
-                    InsetDivider()
-                    SwitchRow(
-                        checked = autoDelete,
-                        title = "自动删除异常好友",
-                        summary = "高风险操作，默认关闭；暂停检测会取消尚未执行的删除",
-                        onCheckedChange = {
-                            if (it) {
-                                confirmAutoDelete = true
-                            } else {
-                                autoDelete = false
-                                sp.edit().putBoolean(ZombieCheckSettings.KEY_AUTO_DELETE, false).apply()
-                            }
-                        }
-                    )
-                    InsetDivider()
-                    SwitchRow(
-                        checked = clearRecord,
-                        title = "同时清理聊天记录",
-                        summary = "同时用于自动删除和批量删除",
-                        onCheckedChange = {
-                            clearRecord = it
-                            sp.edit().putBoolean(ZombieCheckSettings.KEY_CLEAR_RECORD, it).apply()
-                        }
-                    )
-                    InsetDivider()
-                    NumberInputRow("删除间隔", "自动删除和批量删除的等待秒数，0-300", deleteDelay) {
-                        deleteDelay = it
-                        saveInt(ZombieCheckSettings.KEY_DELETE_DELAY_SECONDS, it, 0..300)
-                    }
-                    InsetDivider()
-                    ActionRow(
-                        "批量删除好友",
-                        when {
-                            snapshot.deleting -> "正在处理 ${snapshot.deleteCompletedCount}/${snapshot.deleteTotalCount}"
-                            snapshot.deadCount > 0 -> "可按标签筛选，默认选中 ${snapshot.deadCount} 位异常好友"
-                            else -> "从好友或微信标签中多选后删除"
-                        }
-                    ) {
-                        if (snapshot.running || snapshot.deleting) {
-                            Toast.makeText(context, "请先停止当前任务", Toast.LENGTH_SHORT).show()
-                        } else {
-                            onPickDelete()
-                        }
-                    }
-                    InsetDivider()
-                    SwitchRow(
-                        checked = keepAwake,
-                        title = "检测期间保持 CPU 运行",
-                        summary = "使用 WakeLock，长时间检测会增加耗电",
-                        onCheckedChange = {
-                            keepAwake = it
-                            sp.edit().putBoolean(ZombieCheckSettings.KEY_KEEP_AWAKE, it).apply()
-                        }
-                    )
-                }
-            }
-
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "请求参数") }
-            item {
-                SettingsCard {
-                    NumberInputRow("最小间隔", "单位秒，0-60", minDelay) {
-                        minDelay = it
-                        saveInt(ZombieCheckSettings.KEY_MIN_DELAY_SECONDS, it, 0..60)
-                    }
-                    InsetDivider()
-                    NumberInputRow("最大间隔", "单位秒，0-120", maxDelay) {
-                        maxDelay = it
-                        saveInt(ZombieCheckSettings.KEY_MAX_DELAY_SECONDS, it, 0..120)
-                    }
-                    InsetDivider()
-                    NumberInputRow("请求超时", "单位秒，5-60", timeout) {
-                        timeout = it
-                        saveInt(ZombieCheckSettings.KEY_TIMEOUT_SECONDS, it, 5..60)
-                    }
-                    InsetDivider()
-                    NumberInputRow("超时重试", "每位好友最多重试 0-5 次", retries) {
-                        retries = it
-                        saveInt(ZombieCheckSettings.KEY_MAX_RETRIES, it, 0..5)
-                    }
-                }
-            }
-
-            item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "异常结果 · ${notableResults.size}") }
-            item {
-                SettingsCard {
-                    if (notableResults.isEmpty()) {
-                        InfoRow("暂无异常结果", "正常好友不会逐项显示")
-                    } else {
-                        notableResults.take(50).forEachIndexed { index, result ->
-                            if (index > 0) InsetDivider()
-                            val resultType = if (result.type == ZombieCheckResultType.DEAD) "好友关系异常" else "检测失败"
-                            val resultSummary = if (result.message.isBlank()) resultType else "$resultType · ${result.message}"
-                            ZombieCheckResultRow(
-                                result.name,
-                                resultSummary
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (snapshot.logs.isNotEmpty()) {
-                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行日志") }
+            if (tabs.selectedIndex == 0) {
                 item {
                     SettingsCard {
-                        snapshot.logs.takeLast(12).asReversed().forEachIndexed { index, log ->
-                            if (index > 0) InsetDivider()
-                            InfoRow("记录", log)
+                        SwitchRow(
+                            checked = enabled,
+                            title = "启用僵尸粉检测",
+                            summary = "使用微信转账下单接口核验好友关系，不会确认付款",
+                            onCheckedChange = {
+                                enabled = it
+                                sp.edit().putBoolean(ZombieCheckSettings.KEY_ENABLE, it).apply()
+                                if (!it && (snapshot.running || snapshot.deleting)) {
+                                    toastResult(ZombieCheckController.pause())
+                                }
+                            }
+                        )
+                        InsetDivider()
+                        InfoRow("状态", if (snapshot.ready) snapshot.status else "检测接口定位中")
+                        InsetDivider()
+                        InfoRow(
+                            "进度",
+                            "已检测 ${snapshot.checkedCount}/${snapshot.totalCount}，异常 ${snapshot.deadCount}，失败 ${snapshot.unknownCount}"
+                        )
+                        if (snapshot.deleting || snapshot.deleteTotalCount > 0) {
+                            InsetDivider()
+                            InfoRow(
+                                "删除进度",
+                                "已处理 ${snapshot.deleteCompletedCount}/${snapshot.deleteTotalCount}，已提交 ${snapshot.deleteSuccessCount}，失败 ${snapshot.deleteFailureCount}"
+                            )
+                        }
+                        if (snapshot.currentName.isNotBlank()) {
+                            InsetDivider()
+                            InfoRow("当前好友", snapshot.currentName)
+                        }
+                        InsetDivider()
+                        ActionRow("检测范围", if (targetIds.isEmpty()) "全部好友" else "已选择 ${targetIds.size} 位好友", onPickTargets)
+                        InsetDivider()
+                        ActionRow("排除好友", if (excludedIds.isEmpty()) "未排除" else "已排除 ${excludedIds.size} 位好友", onPickExcluded)
+                        InsetDivider()
+                        ActionRow(
+                            if (snapshot.running || snapshot.deleting) "停止当前任务" else "开始 / 继续检测",
+                            when {
+                                snapshot.deleting -> "停止后不再删除剩余好友"
+                                snapshot.running -> "暂停后保留当前队列"
+                                else -> "按当前范围继续未完成进度"
+                            }
+                        ) {
+                            toastResult(
+                                if (snapshot.running || snapshot.deleting) {
+                                    ZombieCheckController.pause()
+                                } else {
+                                    ZombieCheckController.start()
+                                }
+                            )
+                        }
+                        InsetDivider()
+                        ActionRow("重置检测进度", "清空断点、结果和运行日志") {
+                            toastResult(ZombieCheckController.reset())
+                        }
+                    }
+                }
+            } else if (tabs.selectedIndex == 1) {
+                item {
+                    SettingsCard {
+                        SwitchRow(
+                            checked = autoTag,
+                            title = "自动追加标签",
+                            summary = "保留好友现有标签后追加指定标签",
+                            onCheckedChange = {
+                                autoTag = it
+                                sp.edit().putBoolean(ZombieCheckSettings.KEY_AUTO_TAG, it).apply()
+                            }
+                        )
+                        if (autoTag) {
+                            InsetDivider()
+                            InputRow("标签名称", "检测到好友关系异常时追加", labelName) {
+                                labelName = it
+                                sp.edit().putString(ZombieCheckSettings.KEY_LABEL_NAME, it.trim()).apply()
+                            }
+                        }
+                        InsetDivider()
+                        SwitchRow(
+                            checked = autoDelete,
+                            title = "自动删除异常好友",
+                            summary = "高风险操作，默认关闭；暂停检测会取消尚未执行的删除",
+                            onCheckedChange = {
+                                if (it) {
+                                    confirmAutoDelete = true
+                                } else {
+                                    autoDelete = false
+                                    sp.edit().putBoolean(ZombieCheckSettings.KEY_AUTO_DELETE, false).apply()
+                                }
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = clearRecord,
+                            title = "同时清理聊天记录",
+                            summary = "同时用于自动删除和批量删除",
+                            onCheckedChange = {
+                                clearRecord = it
+                                sp.edit().putBoolean(ZombieCheckSettings.KEY_CLEAR_RECORD, it).apply()
+                            }
+                        )
+                        InsetDivider()
+                        NumberInputRow("删除间隔", "自动删除和批量删除的等待秒数，0-300", deleteDelay) {
+                            deleteDelay = it
+                            saveInt(ZombieCheckSettings.KEY_DELETE_DELAY_SECONDS, it, 0..300)
+                        }
+                        InsetDivider()
+                        ActionRow(
+                            "批量删除好友",
+                            when {
+                                snapshot.deleting -> "正在处理 ${snapshot.deleteCompletedCount}/${snapshot.deleteTotalCount}"
+                                snapshot.deadCount > 0 -> "可按标签筛选，默认选中 ${snapshot.deadCount} 位异常好友"
+                                else -> "从好友或微信标签中多选后删除"
+                            }
+                        ) {
+                            if (snapshot.running || snapshot.deleting) {
+                                Toast.makeText(context, "请先停止当前任务", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onPickDelete()
+                            }
+                        }
+                        InsetDivider()
+                        SwitchRow(
+                            checked = keepAwake,
+                            title = "检测期间保持 CPU 运行",
+                            summary = "使用 WakeLock，长时间检测会增加耗电",
+                            onCheckedChange = {
+                                keepAwake = it
+                                sp.edit().putBoolean(ZombieCheckSettings.KEY_KEEP_AWAKE, it).apply()
+                            }
+                        )
+                    }
+                }
+            } else if (tabs.selectedIndex == 2) {
+                item {
+                    SettingsCard {
+                        NumberInputRow("最小间隔", "单位秒，0-60", minDelay) {
+                            minDelay = it
+                            saveInt(ZombieCheckSettings.KEY_MIN_DELAY_SECONDS, it, 0..60)
+                        }
+                        InsetDivider()
+                        NumberInputRow("最大间隔", "单位秒，0-120", maxDelay) {
+                            maxDelay = it
+                            saveInt(ZombieCheckSettings.KEY_MAX_DELAY_SECONDS, it, 0..120)
+                        }
+                        InsetDivider()
+                        NumberInputRow("请求超时", "单位秒，5-60", timeout) {
+                            timeout = it
+                            saveInt(ZombieCheckSettings.KEY_TIMEOUT_SECONDS, it, 5..60)
+                        }
+                        InsetDivider()
+                        NumberInputRow("超时重试", "每位好友最多重试 0-5 次", retries) {
+                            retries = it
+                            saveInt(ZombieCheckSettings.KEY_MAX_RETRIES, it, 0..5)
+                        }
+                    }
+                }
+            } else {
+                item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "异常结果 · ${notableResults.size}") }
+                item {
+                    SettingsCard {
+                        if (notableResults.isEmpty()) {
+                            InfoRow("暂无异常结果", "正常好友不会逐项显示")
+                        } else {
+                            notableResults.take(50).forEachIndexed { index, result ->
+                                if (index > 0) InsetDivider()
+                                val resultType = if (result.type == ZombieCheckResultType.DEAD) "好友关系异常" else "检测失败"
+                                val resultSummary = if (result.message.isBlank()) resultType else "$resultType · ${result.message}"
+                                ZombieCheckResultRow(
+                                    result.name,
+                                    resultSummary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (snapshot.logs.isNotEmpty()) {
+                    item { SmallTitle(modifier = Modifier.padding(top = 10.dp), text = "运行日志") }
+                    item {
+                        SettingsCard {
+                            snapshot.logs.takeLast(12).asReversed().forEachIndexed { index, log ->
+                                if (index > 0) InsetDivider()
+                                InfoRow("记录", log)
+                            }
                         }
                     }
                 }
@@ -16125,5 +16089,54 @@ internal fun ZombieCheckMainPage(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun FakeLoginVersionMiuixPage(
+    context: Context,
+    provider: FeatureSettingsProvider,
+    onBack: () -> Unit
+) {
+    val sp = remember { HchatStorage.preferences(context, FakeLoginVersionSettings.PREFS_NAME) }
+    val listState = rememberLazyListState()
+    val scrollBehavior = MiuixScrollBehavior()
+    var enabled by remember {
+        mutableStateOf(
+            sp.getBoolean(
+                FakeLoginVersionSettings.KEY_ENABLE,
+                FakeLoginVersionSettings.defaultEnable(context)
+            )
+        )
+    }
+    PageScaffold(
+        title = provider.title(),
+        largeTitle = provider.title(),
+        scrollBehavior = scrollBehavior,
+        bottomBar = { BottomActionBar("返回", onBack) }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
+            state = listState,
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 84.dp
+            )
+        ) {
+            item { SmallTitle(text = "登录") }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        checked = enabled,
+                        title = "登录版本兼容",
+                        summary = "仅修改四种登录认证请求的客户端版本号（8.0.70 以下默认开启，8.0.70 及以上默认关闭；8.0.81 及以上自动跳过）",
+                        onCheckedChange = {
+                            enabled = it
+                            sp.edit().putBoolean(FakeLoginVersionSettings.KEY_ENABLE, it).apply()
+                        }
+                    )
+                }
+            }
+        }
     }
 }

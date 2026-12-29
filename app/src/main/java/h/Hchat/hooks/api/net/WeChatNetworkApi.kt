@@ -23,8 +23,16 @@ class WeChatNetworkApi(
         if (dispatcher == null || dexFinder == null) return false
         val hasTarget = dexFinder.netQueueClass != null || dexFinder.netQueueCandidateClasses.isNotEmpty()
         if (!hasTarget) return false
-        dispatcher.hookNetworkQueue(dexFinder.netQueueClass, dexFinder.netQueueCandidateClasses)
+        dispatcher.hookNetworkQueue(
+            dexFinder.netQueueClass,
+            dexFinder.netQueueCandidateClasses,
+            dexFinder.mmKernelClass
+        )
         return true
+    }
+
+    fun releaseHooks() {
+        dispatcher?.releaseHooks()
     }
 
     fun sendRequest(request: Any?): Boolean {

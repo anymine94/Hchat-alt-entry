@@ -564,18 +564,11 @@ internal class SnsForwardContentResolver(
     }
 
     private fun openVfsInputStream(path: String): InputStream? {
-        for (className in arrayOf("com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.p6")) {
-            val clazz = KavaReflector.loadClass(className, context.hostClassLoader()) ?: continue
-            val method = KavaReflector.declaredMethods(clazz).firstOrNull { candidate ->
-                val types = candidate.parameterTypes
-                Modifier.isStatic(candidate.modifiers) &&
-                    candidate.returnType == InputStream::class.java &&
-                    types.size == 1 &&
-                    types[0] == String::class.java
-            } ?: continue
-            (KavaReflector.invoke(method, null, path) as? InputStream)?.let { return it }
-        }
-        return null
+        return h.Hchat.hooks.api.media.WeChatVfsHelper.openRead(
+            context.dexFinder(),
+            context.hostClassLoader(),
+            path
+        )
     }
 
     private fun copyLimited(
